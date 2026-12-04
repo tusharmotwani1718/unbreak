@@ -1,0 +1,18 @@
+# Toxiproxy sits between the student's browser and our Next.js server:
+#
+#   browser --> localhost:8080 (toxiproxy "web" proxy) --> localhost:3000 (next dev)
+#
+# Toxics (latency, jitter, bandwidth caps, timeouts...) are added to the "web"
+# proxy through the admin API on localhost:8474. Supabase (cloud) is NOT proxied: the
+# server-to-database hop isn't the student's network.
+#
+# network_mode: host lets the container reach next dev on the host's localhost
+# without extra wiring. It works on Linux, which is where this runs.
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    network_mode: host
+    command: ["-host=0.0.0.0", "-port=8474", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./infra/toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro
+    restart: unless-stopped

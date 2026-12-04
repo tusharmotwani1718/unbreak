@@ -1,0 +1,30 @@
+{
+  "name": "unbreak",
+  "private": true,
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun --filter @unbreak/web dev",
+    "build": "bun --filter @unbreak/web build",
+    "lint": "bun --filter @unbreak/web lint",
+    "typecheck": "bun --filter '*' typecheck && tsc --noEmit -p tsconfig.json",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "db:push": "supabase db push",
+    "db:types": "supabase gen types typescript --linked --schema public > packages/shared/src/database.types.ts",
+    "db:seed": "bun --env-file=apps/web/.env.local run scripts/seed.ts"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "^2",
+    "@types/bun": "latest",
+    "typescript": "^5",
+    "@unbreak/shared": "workspace:*"
+  },
+  "trustedDependencies": [
+    "sharp",
+    "unrs-resolver"
+  ]
+}
