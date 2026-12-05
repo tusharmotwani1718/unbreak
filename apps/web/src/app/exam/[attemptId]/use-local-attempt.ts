@@ -14,11 +14,10 @@ import {
   setCurrentSection,
 } from "@/lib/local/attempt-store";
 import { clientId, type LocalAnswer, type LocalSection } from "@/lib/local/db";
-import { SyncEngine, type SyncState } from "@/lib/local/sync";
+import { SyncEngine, type ClockAnchor, type SyncState } from "@/lib/local/sync";
 import { claimAttempt } from "../actions";
 
-/** Where the timer counts from: a server-clock reading and when (performance.now) it was taken. */
-export type ClockAnchor = { serverMs: number; perfMs: number };
+export type { ClockAnchor };
 
 const IDLE_SYNC: SyncState = {
   pending: 0,
@@ -28,6 +27,7 @@ const IDLE_SYNC: SyncState = {
   problem: null,
   closedStatus: null,
   wrongDevice: false,
+  clock: { serverMs: 0, perfMs: 0 },
 };
 const noSubscribe = () => () => {};
 const idle = () => IDLE_SYNC;
@@ -46,7 +46,8 @@ export function useLocalAttempt(view: AttemptView) {
   const [furthest, setFurthest] = useState(view.furthestSection);
   const [current, setCurrent] = useState(view.furthestSection);
   const [sealed, setSealed] = useState(false);
-  const [clock, setClock] = useState<ClockAnchor>(() => ({
+  // Until the local copy is open, count from the page's own serverNow.
+  const [pageClock] = useState<ClockAnchor>(() => ({
     serverMs: Date.parse(view.serverNow),
     perfMs: typeof performance === "undefined" ? 0 : performance.now(),
   }));
@@ -61,7 +62,6 @@ export function useLocalAttempt(view: AttemptView) {
         const pending = await countPending(view.attemptId);
         if (cancelled) return;
 
-        setClock({ serverMs: opened.serverNowMs, perfMs: performance.now() });
         setAnswers(Object.fromEntries(opened.answers.map((a) => [a.questionId, a])));
         setLocalSections(opened.sections);
         setFurthest(opened.attempt.furthestSection);
@@ -72,6 +72,7 @@ export function useLocalAttempt(view: AttemptView) {
         started = new SyncEngine(view.attemptId, clientId(), {
           pending,
           confirmedUpTo: opened.attempt.confirmedUpTo,
+          clock: { serverMs: opened.serverNowMs, perfMs: performance.now() },
         });
         started.start();
         setEngine(started);
@@ -170,7 +171,8 @@ export function useLocalAttempt(view: AttemptView) {
     furthest,
     current,
     sealed,
-    clock,
+    /** What the timer counts from: the sync engine's latest server-clock reading. */
+    clock: engine ? sync.clock : pageClock,
     sync,
     choose,
     submit,

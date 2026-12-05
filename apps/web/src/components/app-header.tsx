@@ -1,6 +1,5 @@
-import { signOut } from "@/app/(auth)/actions";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { SignOutButton } from "@/components/sign-out-button";
 import type { CurrentUser } from "@/lib/auth";
 
 export function AppHeader({ user }: { user: CurrentUser }) {
@@ -14,11 +13,7 @@ export function AppHeader({ user }: { user: CurrentUser }) {
         <span className="hidden text-sm text-muted-foreground sm:inline">
           {user.fullName || user.email}
         </span>
-        <form action={signOut}>
-          <Button type="submit" variant="outline" size="sm">
-            Sign out
-          </Button>
-        </form>
+        <SignOutButton />
       </div>
     </header>
   );

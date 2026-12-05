@@ -14,13 +14,12 @@ export type LocalAttempt = {
   deadlineAt: string;
   graceSeconds: number;
   /**
-   * Server clock minus device clock, measured the last time a fresh page came
-   * from the server. Only used when there's no server to ask (a page reloaded
-   * offline): then "now" is Date.now() + clockOffsetMs.
+   * Server clock minus device clock, re-measured on every successful sync.
+   * A page opens with "now" = Date.now() + clockOffsetMs (its HTML may be an
+   * old cached copy, so the serverNow inside it can't be trusted), and the
+   * first sync then corrects it against the live server clock.
    */
   clockOffsetMs: number;
-  /** Server time of that measurement; tells a fresh page from a stale cached one. */
-  anchoredServerMs: number;
   furthestSection: number;
   currentSection: number;
   /** Number of the last event created on this device. */

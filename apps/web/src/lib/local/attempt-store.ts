@@ -31,9 +31,10 @@ export type OpenedAttempt = {
   /** No usable local copy existed: this device started from the server's copy. */
   fresh: boolean;
   /**
-   * The server clock to run the timer from, measured just now. From the page
-   * itself when it's fresh; from the stored offset when the page is an old
-   * copy (a reload served from cache while offline, from step 4).
+   * Best guess at the server clock right now, to start the timer with. A new
+   * device uses the page's serverNow (it just came from the server); otherwise
+   * the stored offset is used, because the page may be an old cached copy.
+   * The first sync corrects it either way.
    */
   serverNowMs: number;
 };
@@ -59,11 +60,10 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
   const sections = tx.objectStore("sections");
 
   let attempt = await attempts.get(view.attemptId);
-  const viewIsFresh = !attempt || viewServerMs > attempt.anchoredServerMs;
 
   // The server has applied more events than this device ever made: another
   // device worked on the attempt since. The local copy is stale; start over.
-  if (attempt && viewIsFresh && view.confirmedUpTo > attempt.lastSeq) {
+  if (attempt && view.confirmedUpTo > attempt.lastSeq) {
     await clearAttemptRows(tx, view.attemptId);
     attempt = undefined;
   }
@@ -78,7 +78,6 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
       deadlineAt: view.deadlineAt,
       graceSeconds: view.graceSeconds,
       clockOffsetMs: viewServerMs - deviceNow,
-      anchoredServerMs: viewServerMs,
       furthestSection: view.furthestSection,
       currentSection: view.furthestSection,
       lastSeq: view.confirmedUpTo,
@@ -89,11 +88,9 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
     for (const [questionId, optionId] of Object.entries(view.answers)) {
       await answers.put({ attemptId: view.attemptId, questionId, optionId, seq: 0 });
     }
-  } else if (viewIsFresh) {
-    attempt.deadlineAt = view.deadlineAt;
-    attempt.graceSeconds = view.graceSeconds;
-    attempt.clockOffsetMs = viewServerMs - deviceNow;
-    attempt.anchoredServerMs = viewServerMs;
+  } else {
+    // The page may be fresh or an old cached copy, so only merge in what can
+    // only grow: unlocked sections and the server's confirmations.
     attempt.furthestSection = Math.max(attempt.furthestSection, view.furthestSection);
     // The server may have applied events whose replies never arrived.
     if (view.confirmedUpTo > attempt.confirmedUpTo) {
@@ -113,7 +110,7 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
     answers: await answers.index("by-attempt").getAll(view.attemptId),
     sections: await sections.index("by-exam").getAll(view.examId),
     fresh,
-    serverNowMs: viewIsFresh ? viewServerMs : deviceNow + attempt.clockOffsetMs,
+    serverNowMs: fresh ? viewServerMs : deviceNow + attempt.clockOffsetMs,
   };
   await tx.done;
   return result;
@@ -214,6 +211,7 @@ export async function markConfirmed(
   attemptId: string,
   confirmedUpTo: number,
   status: AttemptStatus,
+  clockOffsetMs: number,
 ): Promise<LocalAttempt | undefined> {
   const db = await localDb();
   const tx = db.transaction(["attempts", "events"], "readwrite");
@@ -225,6 +223,7 @@ export async function markConfirmed(
   if (attempt) {
     attempt.confirmedUpTo = Math.max(attempt.confirmedUpTo, confirmedUpTo);
     attempt.serverStatus = status;
+    attempt.clockOffsetMs = clockOffsetMs;
     // Closed on the server: nothing more can be changed here either.
     if (status !== "in_progress") attempt.sealed = true;
     await tx.objectStore("attempts").put(attempt);

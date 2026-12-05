@@ -16,6 +16,9 @@ import type { LocalEvent } from "./db";
 // Timing here is deliberately simple (send right away, back off on failure).
 // Step 6 makes it depend on the network mode.
 
+/** A server-clock reading and the performance.now() at which it was true. */
+export type ClockAnchor = { serverMs: number; perfMs: number };
+
 export type SyncState = {
   /** Events saved on this device that the server hasn't confirmed yet. */
   pending: number;
@@ -29,12 +32,17 @@ export type SyncState = {
   closedStatus: Exclude<AttemptStatus, "in_progress"> | null;
   /** The attempt now belongs to another device. */
   wrongDevice: boolean;
+  /** Latest server-clock reading, for the timer. Replaced only when it moved noticeably. */
+  clock: ClockAnchor;
 };
 
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
 // A request that hangs (a black-holed connection) must not block the queue forever.
 const REQUEST_TIMEOUT_MS = 15_000;
+// Re-anchor the timer only when the new reading differs by more than this,
+// so the countdown doesn't twitch by a few milliseconds on every sync.
+const CLOCK_TOLERANCE_MS = 500;
 
 type Outcome = "ok" | "retry" | "halt";
 
@@ -62,7 +70,7 @@ export class SyncEngine {
   constructor(
     private readonly attemptId: string,
     private readonly clientId: string,
-    initial: { pending: number; confirmedUpTo: number },
+    initial: { pending: number; confirmedUpTo: number; clock: ClockAnchor },
   ) {
     this.state = {
       ...initial,
@@ -152,6 +160,12 @@ export class SyncEngine {
     this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
   }
 
+  /** Does this reading disagree with the current anchor by more than the tolerance? */
+  private drifted(next: ClockAnchor) {
+    const projected = this.state.clock.serverMs + (next.perfMs - this.state.clock.perfMs);
+    return Math.abs(projected - next.serverMs) > CLOCK_TOLERANCE_MS;
+  }
+
   private async send(batch: LocalEvent[]): Promise<Outcome> {
     const body: SyncRequest = { attemptId: this.attemptId, clientId: this.clientId, events: batch.map(toWire) };
     const key = batch.length
@@ -159,6 +173,8 @@ export class SyncEngine {
       : `${this.attemptId}:hello`;
 
     let res: SyncResponse;
+    const sentPerf = performance.now();
+    const sentWall = Date.now();
     try {
       const http = await fetch("/api/sync", {
         method: "POST",
@@ -189,9 +205,17 @@ export class SyncEngine {
       return "retry";
     }
 
-    await markConfirmed(this.attemptId, res.confirmedUpTo, res.status);
+    // The server read its clock somewhere between send and receive; assume
+    // halfway (as NTP does), so the network delay mostly cancels out.
+    const now = performance.now();
+    const serverMs = Date.parse(res.serverNow);
+    const clock = { serverMs, perfMs: (sentPerf + now) / 2 };
+    const offsetMs = serverMs - (sentWall + Date.now()) / 2;
+
+    await markConfirmed(this.attemptId, res.confirmedUpTo, res.status, offsetMs);
     this.retryDelay = RETRY_MIN_MS;
     this.set({
+      clock: this.drifted(clock) ? clock : this.state.clock,
       connected: true,
       problem: null,
       confirmedUpTo: res.confirmedUpTo,

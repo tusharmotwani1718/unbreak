@@ -6,9 +6,9 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Skip static assets, and skip /api/ping entirely: the ping has to measure
+  // Skip static assets and the service worker script, and skip /api/ping entirely: the ping has to measure
   // pure network time, so no session work may run in front of it.
   matcher: [
-    "/((?!api/ping|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!api/ping|sw\\.js|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };
