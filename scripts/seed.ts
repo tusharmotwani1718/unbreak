@@ -22,19 +22,24 @@ const USERS = [
 
 async function ensureUser(u: (typeof USERS)[number]): Promise<string> {
   const { data: list } = await db.auth.admin.listUsers();
-  const existing = list?.users.find((x) => x.email === u.email);
-  if (existing) return existing.id;
+  let id = list?.users.find((x) => x.email === u.email)?.id;
 
-  const { data, error } = await db.auth.admin.createUser({
-    email: u.email,
-    password: PASSWORD,
-    email_confirm: true,
-    user_metadata: { full_name: u.fullName },
-    // app_metadata is server-only; the profile trigger reads the role from it.
-    app_metadata: u.role === "admin" ? { role: "admin" } : {},
-  });
+  if (!id) {
+    const { data, error } = await db.auth.admin.createUser({
+      email: u.email,
+      password: PASSWORD,
+      email_confirm: true,
+      user_metadata: { full_name: u.fullName },
+    });
+    if (error) throw error;
+    id = data.user.id;
+  }
+
+  // The signup trigger always creates a student profile; the role is set here,
+  // server-side, which is the only way anyone becomes an admin.
+  const { error } = await db.from("profiles").update({ role: u.role, full_name: u.fullName }).eq("id", id);
   if (error) throw error;
-  return data.user.id;
+  return id;
 }
 
 const opts = (...texts: string[]): QuestionOption[] =>
