@@ -1,0 +1,263 @@
+import type { AttemptStatus, AttemptView, ExamSection } from "@unbreak/shared";
+import { answerSheetHash } from "./hash";
+import type { IDBPTransaction } from "idb";
+import {
+  localDb,
+  type LocalAnswer,
+  type LocalAttempt,
+  type LocalEvent,
+  type LocalSection,
+  type UnbreakDB,
+} from "./db";
+
+// Every write that creates an event runs in ONE readwrite transaction over
+// attempts + answers + events: read lastSeq, add the event, update the answer,
+// bump lastSeq. IndexedDB transactions are atomic and serialized across tabs,
+// so two tabs can never hand out the same event number.
+//
+// Gotcha: a transaction commits as soon as the code awaits something that
+// isn't an IndexedDB request (fetch, crypto, a timer...). Keep those outside.
+
+export class SealedError extends Error {
+  constructor() {
+    super("This attempt is sealed on this device.");
+  }
+}
+
+export type OpenedAttempt = {
+  attempt: LocalAttempt;
+  answers: LocalAnswer[];
+  sections: LocalSection[];
+  /** No usable local copy existed: this device started from the server's copy. */
+  fresh: boolean;
+  /**
+   * The server clock to run the timer from, measured just now. From the page
+   * itself when it's fresh; from the stored offset when the page is an old
+   * copy (a reload served from cache while offline, from step 4).
+   */
+  serverNowMs: number;
+};
+
+function toLocalSections(examId: string, sections: ExamSection[]): LocalSection[] {
+  return sections.flatMap((s) =>
+    s.questions
+      ? [{ sectionId: s.id, examId, position: s.position, title: s.title, questions: s.questions }]
+      : [],
+  );
+}
+
+/** Load this attempt from IndexedDB, creating or refreshing it from the server's view. */
+export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
+  const db = await localDb();
+  const viewServerMs = Date.parse(view.serverNow);
+  const deviceNow = Date.now();
+
+  const tx = db.transaction(["attempts", "answers", "events", "sections"], "readwrite");
+  const attempts = tx.objectStore("attempts");
+  const answers = tx.objectStore("answers");
+  const events = tx.objectStore("events");
+  const sections = tx.objectStore("sections");
+
+  let attempt = await attempts.get(view.attemptId);
+  const viewIsFresh = !attempt || viewServerMs > attempt.anchoredServerMs;
+
+  // The server has applied more events than this device ever made: another
+  // device worked on the attempt since. The local copy is stale; start over.
+  if (attempt && viewIsFresh && view.confirmedUpTo > attempt.lastSeq) {
+    await clearAttemptRows(tx, view.attemptId);
+    attempt = undefined;
+  }
+
+  const fresh = !attempt;
+  if (!attempt) {
+    attempt = {
+      attemptId: view.attemptId,
+      examId: view.examId,
+      examTitle: view.examTitle,
+      startedAt: view.startedAt,
+      deadlineAt: view.deadlineAt,
+      graceSeconds: view.graceSeconds,
+      clockOffsetMs: viewServerMs - deviceNow,
+      anchoredServerMs: viewServerMs,
+      furthestSection: view.furthestSection,
+      currentSection: view.furthestSection,
+      lastSeq: view.confirmedUpTo,
+      confirmedUpTo: view.confirmedUpTo,
+      sealed: false,
+      serverStatus: "in_progress",
+    };
+    for (const [questionId, optionId] of Object.entries(view.answers)) {
+      await answers.put({ attemptId: view.attemptId, questionId, optionId, seq: 0 });
+    }
+  } else if (viewIsFresh) {
+    attempt.deadlineAt = view.deadlineAt;
+    attempt.graceSeconds = view.graceSeconds;
+    attempt.clockOffsetMs = viewServerMs - deviceNow;
+    attempt.anchoredServerMs = viewServerMs;
+    attempt.furthestSection = Math.max(attempt.furthestSection, view.furthestSection);
+    // The server may have applied events whose replies never arrived.
+    if (view.confirmedUpTo > attempt.confirmedUpTo) {
+      attempt.confirmedUpTo = view.confirmedUpTo;
+      for (const e of await events.index("by-status").getAll([view.attemptId, "pending"])) {
+        if (e.seq <= view.confirmedUpTo) await events.put({ ...e, status: "confirmed" });
+      }
+    }
+    // Local answers stay as they are: they include changes not yet synced.
+  }
+  await attempts.put(attempt);
+
+  for (const s of toLocalSections(view.examId, view.sections)) await sections.put(s);
+
+  const result: OpenedAttempt = {
+    attempt,
+    answers: await answers.index("by-attempt").getAll(view.attemptId),
+    sections: await sections.index("by-exam").getAll(view.examId),
+    fresh,
+    serverNowMs: viewIsFresh ? viewServerMs : deviceNow + attempt.clockOffsetMs,
+  };
+  await tx.done;
+  return result;
+}
+
+type FullTx = IDBPTransaction<UnbreakDB, ("attempts" | "answers" | "events" | "sections")[], "readwrite">;
+
+/** Delete an attempt's answers and events (inside the caller's transaction). */
+async function clearAttemptRows(tx: FullTx, attemptId: string) {
+  const answers = tx.objectStore("answers");
+  const events = tx.objectStore("events");
+  for (const key of await answers.index("by-attempt").getAllKeys(attemptId)) await answers.delete(key);
+  await events.delete(IDBKeyRange.bound([attemptId, 0], [attemptId, Infinity]));
+}
+
+/** Record an answer change (optionId null clears it). Returns the new local answer. */
+export async function recordAnswer(
+  attemptId: string,
+  questionId: string,
+  optionId: string | null,
+): Promise<LocalAnswer> {
+  const db = await localDb();
+  const tx = db.transaction(["attempts", "answers", "events"], "readwrite");
+  const attempt = await tx.objectStore("attempts").get(attemptId);
+  if (!attempt) throw new Error("This attempt isn't on this device.");
+  if (attempt.sealed) {
+    tx.abort();
+    throw new SealedError();
+  }
+
+  const seq = attempt.lastSeq + 1;
+  const answer: LocalAnswer = { attemptId, questionId, optionId, seq };
+  const event: LocalEvent = {
+    attemptId,
+    seq,
+    status: "pending",
+    createdAt: Date.now(),
+    type: "answer",
+    questionId,
+    optionId,
+  };
+  await Promise.all([
+    tx.objectStore("events").add(event),
+    tx.objectStore("answers").put(answer),
+    tx.objectStore("attempts").put({ ...attempt, lastSeq: seq }),
+    tx.done,
+  ]);
+  return answer;
+}
+
+/**
+ * Seal the attempt: add the submit event, carrying the hash of the answer
+ * sheet as it stands. After this, recordAnswer refuses. Safe to call twice.
+ */
+export async function recordSubmit(attemptId: string): Promise<void> {
+  const db = await localDb();
+  for (;;) {
+    // 1. Read the sheet and hash it (crypto is async: outside any write tx).
+    const read = db.transaction(["attempts", "answers"]);
+    const before = await read.objectStore("attempts").get(attemptId);
+    const sheet = await read.objectStore("answers").index("by-attempt").getAll(attemptId);
+    await read.done;
+    if (!before) throw new Error("This attempt isn't on this device.");
+    if (before.sealed) return;
+    const hash = await answerSheetHash(sheet);
+
+    // 2. Write the submit event, unless an answer slipped in since step 1.
+    const tx = db.transaction(["attempts", "events"], "readwrite");
+    const attempt = await tx.objectStore("attempts").get(attemptId);
+    if (!attempt || attempt.sealed || attempt.lastSeq !== before.lastSeq) {
+      await tx.done;
+      if (attempt && !attempt.sealed) continue; // hash the newer sheet
+      return;
+    }
+    const seq = attempt.lastSeq + 1;
+    await Promise.all([
+      tx.objectStore("events").add({ attemptId, seq, status: "pending", createdAt: Date.now(), type: "submit", hash }),
+      tx.objectStore("attempts").put({ ...attempt, lastSeq: seq, sealed: true }),
+      tx.done,
+    ]);
+    return;
+  }
+}
+
+/** The oldest pending events, in order. */
+export async function pendingEvents(attemptId: string, limit: number): Promise<LocalEvent[]> {
+  const db = await localDb();
+  return db.getAllFromIndex("events", "by-status", [attemptId, "pending"], limit);
+}
+
+export async function countPending(attemptId: string): Promise<number> {
+  const db = await localDb();
+  return db.countFromIndex("events", "by-status", [attemptId, "pending"]);
+}
+
+/** Apply a server reply: events up to confirmedUpTo are confirmed. */
+export async function markConfirmed(
+  attemptId: string,
+  confirmedUpTo: number,
+  status: AttemptStatus,
+): Promise<LocalAttempt | undefined> {
+  const db = await localDb();
+  const tx = db.transaction(["attempts", "events"], "readwrite");
+  const events = tx.objectStore("events");
+  for (const e of await events.index("by-status").getAll([attemptId, "pending"])) {
+    if (e.seq <= confirmedUpTo) await events.put({ ...e, status: "confirmed" });
+  }
+  const attempt = await tx.objectStore("attempts").get(attemptId);
+  if (attempt) {
+    attempt.confirmedUpTo = Math.max(attempt.confirmedUpTo, confirmedUpTo);
+    attempt.serverStatus = status;
+    // Closed on the server: nothing more can be changed here either.
+    if (status !== "in_progress") attempt.sealed = true;
+    await tx.objectStore("attempts").put(attempt);
+  }
+  await tx.done;
+  return attempt;
+}
+
+export async function saveSections(attemptId: string, examId: string, sections: ExamSection[], furthest: number) {
+  const db = await localDb();
+  const tx = db.transaction(["attempts", "sections"], "readwrite");
+  for (const s of toLocalSections(examId, sections)) await tx.objectStore("sections").put(s);
+  const attempt = await tx.objectStore("attempts").get(attemptId);
+  if (attempt) {
+    attempt.furthestSection = Math.max(attempt.furthestSection, furthest);
+    await tx.objectStore("attempts").put(attempt);
+  }
+  await tx.done;
+}
+
+export async function setCurrentSection(attemptId: string, position: number) {
+  const db = await localDb();
+  const tx = db.transaction("attempts", "readwrite");
+  const attempt = await tx.store.get(attemptId);
+  if (attempt) await tx.store.put({ ...attempt, currentSection: position });
+  await tx.done;
+}
+
+/** Forget this attempt on this device (used when moving it here from another device). */
+export async function resetAttempt(attemptId: string) {
+  const db = await localDb();
+  const tx = db.transaction(["attempts", "answers", "events", "sections"], "readwrite");
+  await clearAttemptRows(tx, attemptId);
+  await tx.objectStore("attempts").delete(attemptId);
+  await tx.done;
+}

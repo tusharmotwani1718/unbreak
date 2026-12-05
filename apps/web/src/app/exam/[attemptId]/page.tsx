@@ -48,6 +48,13 @@ export default async function ExamPage({ params }: PageProps<"/exam/[attemptId]"
               ? `Submitted ${formatDateTime(attempt.submittedAt)}`
               : `Ended ${formatDateTime(attempt.deadlineAt)}. Your saved answers were recorded.`}
           </p>
+          {attempt.hashMatches !== null && (
+            <p className={attempt.hashMatches ? "text-muted-foreground" : "text-destructive"}>
+              {attempt.hashMatches
+                ? "Answer sheet verified: this device and the server hold the same answers."
+                : "Answer sheet mismatch: the server's copy differs from what the device submitted."}
+            </p>
+          )}
         </CardContent>
         <CardFooter>
           <Button nativeButton={false} render={<Link href="/student" />}>

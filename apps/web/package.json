@@ -16,6 +16,7 @@
     "@unbreak/shared": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "idb": "^8.0.4",
     "lucide-react": "^1.87.0",
     "next": "16.5.0",
     "next-themes": "^0.4.6",

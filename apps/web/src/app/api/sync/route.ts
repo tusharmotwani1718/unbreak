@@ -1,0 +1,88 @@
+import { z } from "zod";
+import { MAX_SYNC_BATCH, type AttemptStatus, type SyncErrorCode, type SyncResponse } from "@unbreak/shared";
+import { getCurrentUser } from "@/lib/auth";
+import { dbErrorCode } from "@/lib/db-errors";
+import { createAdminClient } from "@/lib/supabase/server";
+
+// Answer sync. The device POSTs its pending events in order; the database
+// applies the new ones and replies with confirmedUpTo. Resending a batch is
+// harmless (see sync_events), so the device simply retries on any failure.
+//
+// A route handler, not a server action: it's called with plain fetch, so it
+// can carry the Idempotency-Key header and keeps working from a page that was
+// cached by an older build.
+
+const event = z.discriminatedUnion("type", [
+  z.object({
+    seq: z.int().positive(),
+    type: z.literal("answer"),
+    questionId: z.uuid(),
+    optionId: z.string().regex(/^[a-z]$/).nullable(),
+  }),
+  z.object({
+    seq: z.int().positive(),
+    type: z.literal("submit"),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
+]);
+
+const body = z.object({
+  attemptId: z.uuid(),
+  clientId: z.uuid(),
+  events: z.array(event).max(MAX_SYNC_BATCH),
+});
+
+const HTTP_STATUS: Record<SyncErrorCode, number> = {
+  UNAUTHORIZED: 401,
+  BAD_REQUEST: 400,
+  ATTEMPT_NOT_FOUND: 404,
+  WRONG_DEVICE: 409,
+  SEQ_GAP: 409,
+  INVALID_EVENT: 422,
+  SERVER_ERROR: 500,
+};
+
+const DB_CODES: Partial<Record<string, SyncErrorCode>> = {
+  ATTEMPT_NOT_FOUND: "ATTEMPT_NOT_FOUND",
+  WRONG_DEVICE: "WRONG_DEVICE",
+  SEQ_GAP: "SEQ_GAP",
+  INVALID_EVENT: "INVALID_EVENT",
+  QUESTION_NOT_IN_EXAM: "INVALID_EVENT",
+  INVALID_OPTION: "INVALID_EVENT",
+};
+
+function reply(res: SyncResponse) {
+  const status = res.ok ? 200 : HTTP_STATUS[res.code];
+  return Response.json(res, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+const fail = (code: SyncErrorCode, error: string) => reply({ ok: false, code, error });
+
+export async function POST(request: Request) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== "student") return fail("UNAUTHORIZED", "Sign in again to keep syncing.");
+
+  const parsed = body.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return fail("BAD_REQUEST", "Malformed sync request.");
+  const { attemptId, clientId, events } = parsed.data;
+
+  const { data, error } = await createAdminClient().rpc("sync_events", {
+    p_attempt_id: attemptId,
+    p_student_id: user.id,
+    p_client_id: clientId,
+    p_events: events,
+  });
+
+  if (error) {
+    const code = DB_CODES[dbErrorCode(error) ?? ""];
+    if (!code) {
+      console.error("sync_events failed:", error, "key:", request.headers.get("Idempotency-Key"));
+      return fail("SERVER_ERROR", "Sync failed on the server.");
+    }
+    return fail(code, error.message);
+  }
+
+  // sync_events returns jsonb, which the generated types only know as Json.
+  const result = data as { confirmedUpTo: number; status: AttemptStatus; serverNow: string };
+  return reply({ ok: true, ...result });
+}

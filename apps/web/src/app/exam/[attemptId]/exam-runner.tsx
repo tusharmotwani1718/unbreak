@@ -1,126 +1,91 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, Lock } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  CloudOff,
+  HardDrive,
+  Loader2,
+  Lock,
+  MonitorSmartphone,
+  RefreshCw,
+} from "lucide-react";
 import { toast } from "sonner";
-import type { AttemptView, ExamQuestion, ExamSection } from "@unbreak/shared";
+import type { AttemptView, ExamQuestion } from "@unbreak/shared";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import type { LocalAnswer } from "@/lib/local/db";
+import type { SyncState } from "@/lib/local/sync";
 import { cn } from "@/lib/utils";
 import { formatClock, plural } from "@/lib/format";
-import { reachSection, saveAnswer, submitAttempt } from "../actions";
-
-type SaveStatus = "saving" | "saved" | "error";
+import { reachSection } from "../actions";
+import { useLocalAttempt, type ClockAnchor } from "./use-local-attempt";
 
 /**
- * Step 2: the online-only exam runner. Every answer goes straight to the server.
- * (Step 3 replaces this path with IndexedDB + a sequenced sync queue.)
+ * Step 3: local-first exam runner. Every answer is written to IndexedDB first
+ * (instant, works offline) and the sync engine sends it to the server.
  */
 export function ExamRunner({ view }: { view: AttemptView }) {
   const router = useRouter();
-  const [sections, setSections] = useState<ExamSection[]>(view.sections);
-  const [furthest, setFurthest] = useState(view.furthestSection);
-  const [current, setCurrent] = useState(view.furthestSection);
-  const [answers, setAnswers] = useState<Record<string, string>>(view.answers);
-  const [status, setStatus] = useState<Record<string, SaveStatus>>({});
+  const local = useLocalAttempt(view);
+  const { sync, sealed, sections, answers } = local;
   const [unlocking, setUnlocking] = useState(false);
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
   const total = sections.reduce((n, s) => n + s.questionCount, 0);
-  const answeredCount = Object.keys(answers).length;
-  const section = sections.find((s) => s.position === current)!;
-  const isLastSection = current === sections.length;
+  const answeredCount = Object.values(answers).filter((a) => a.optionId !== null).length;
+  const section = sections.find((s) => s.position === local.current) ?? sections[0];
+  const isLastSection = local.current === sections.length;
+  const canAnswer = local.ready && !sealed;
 
-  // ---- closing ------------------------------------------------------------
-  const closed = useRef(false);
-  const closeAttempt = useCallback(
-    async (reason: "submit" | "timeout") => {
-      if (closed.current) return;
-      closed.current = true;
-      setSubmitting(true);
-      const result = await submitAttempt(view.attemptId);
-      if (!result.ok && result.code !== "ATTEMPT_CLOSED") {
-        closed.current = false;
-        setSubmitting(false);
-        toast.error(result.error);
-        return;
-      }
-      if (reason === "timeout") toast.info("Time's up. Your answers have been submitted.");
-      router.refresh();
-    },
-    [router, view.attemptId],
-  );
+  // The server says the attempt is over: show its closed page.
+  useEffect(() => {
+    if (sync.closedStatus) router.refresh();
+  }, [sync.closedStatus, router]);
 
-  const onAttemptClosed = useCallback(() => {
-    if (closed.current) return;
-    closed.current = true;
-    toast.info("This attempt has ended.");
-    router.refresh();
-  }, [router]);
+  const remaining = useCountdown(view.deadlineAt, local.clock, local.ready, () => {
+    if (sealed) return;
+    void local.submit();
+    toast.info("Time's up. Your exam was submitted on this device.");
+  });
 
-  const remaining = useCountdown(view.deadlineAt, view.serverNow, () => closeAttempt("timeout"));
+  async function submitNow() {
+    setConfirmingSubmit(false);
+    await local.submit();
+  }
 
-  // ---- saving answers: one request at a time, latest choice per question wins
-  const queued = useRef(new Map<string, string | null>());
-  const pumping = useRef(false);
-
-  const pump = useCallback(async () => {
-    if (pumping.current) return;
-    pumping.current = true;
-    while (queued.current.size > 0 && !closed.current) {
-      const [questionId, optionId] = queued.current.entries().next().value!;
-      queued.current.delete(questionId);
-      setStatus((s) => ({ ...s, [questionId]: "saving" }));
-
-      const result = await saveAnswer(view.attemptId, questionId, optionId);
-      if (!result.ok && result.code === "ATTEMPT_CLOSED") {
-        onAttemptClosed();
-        break;
-      }
-      // A newer choice for this question may have been queued meanwhile; its
-      // own save will set the final status.
-      if (!queued.current.has(questionId)) {
-        setStatus((s) => ({ ...s, [questionId]: result.ok ? "saved" : "error" }));
-      }
-      if (!result.ok) toast.error(result.error);
-    }
-    pumping.current = false;
-  }, [view.attemptId, onAttemptClosed]);
-
-  const choose = (questionId: string, optionId: string | null) => {
-    setAnswers((prev) => {
-      const next = { ...prev };
-      if (optionId) next[questionId] = optionId;
-      else delete next[questionId];
-      return next;
-    });
-    queued.current.set(questionId, optionId);
-    pump();
-  };
-
-  // ---- section navigation -------------------------------------------------
   async function goTo(position: number) {
-    if (position <= furthest) {
-      setCurrent(position);
+    if (position <= local.furthest) {
+      local.showSection(position);
       window.scrollTo({ top: 0 });
       return;
     }
     setUnlocking(true);
-    const result = await reachSection(view.attemptId, position);
-    setUnlocking(false);
-    if (!result.ok) {
-      if (result.code === "ATTEMPT_CLOSED") onAttemptClosed();
-      else toast.error(result.error);
-      return;
+    try {
+      const result = await reachSection(view.attemptId, position);
+      if (!result.ok) {
+        if (result.code === "ATTEMPT_CLOSED") router.refresh();
+        else toast.error(result.error);
+        return;
+      }
+      await local.unlocked(result.sections, result.furthestSection, position);
+      window.scrollTo({ top: 0 });
+    } catch {
+      // The server action never got a reply. Opening sections offline comes with step 7.
+      toast.error("You're offline. The next section opens once you're back online.");
+    } finally {
+      setUnlocking(false);
     }
-    setSections(result.sections);
-    setFurthest(result.furthestSection);
-    setCurrent(position);
-    window.scrollTo({ top: 0 });
   }
+
+  if (sync.wrongDevice) return <WrongDevice onTakeOver={local.takeOver} />;
+  if (local.loadError) return <Blocked title="Can't run the exam here" text={local.loadError} />;
 
   const lowTime = remaining < 60_000;
   const warnTime = remaining < 5 * 60_000;
@@ -136,6 +101,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <SyncBadge sync={sync} />
             <span
               role="timer"
               aria-label="Time remaining"
@@ -146,7 +112,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
             >
               {formatClock(remaining)}
             </span>
-            <Button onClick={() => setConfirmingSubmit(true)} disabled={submitting}>
+            <Button onClick={() => setConfirmingSubmit(true)} disabled={!canAnswer}>
               Submit
             </Button>
           </div>
@@ -154,17 +120,17 @@ export function ExamRunner({ view }: { view: AttemptView }) {
 
         <nav aria-label="Sections" className="mx-auto flex max-w-4xl gap-1 overflow-x-auto px-4 pb-2">
           {sections.map((s) => {
-            const unlocked = s.position <= furthest;
+            const unlocked = s.position <= local.furthest;
             return (
               <button
                 key={s.id}
                 type="button"
-                disabled={!unlocked}
+                disabled={!unlocked || sealed}
                 onClick={() => goTo(s.position)}
-                aria-current={s.position === current ? "step" : undefined}
+                aria-current={s.position === local.current ? "step" : undefined}
                 className={cn(
                   "flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors",
-                  s.position === current
+                  s.position === local.current
                     ? "bg-primary text-primary-foreground"
                     : unlocked
                       ? "hover:bg-muted"
@@ -179,7 +145,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
         </nav>
       </header>
 
-      {confirmingSubmit && (
+      {confirmingSubmit && canAnswer && (
         <div className="border-b bg-muted/50">
           <div className="mx-auto flex max-w-4xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm">
@@ -190,48 +156,56 @@ export function ExamRunner({ view }: { view: AttemptView }) {
               You can&apos;t change answers after submitting.
             </p>
             <div className="flex gap-2">
-              <Button variant="ghost" onClick={() => setConfirmingSubmit(false)} disabled={submitting}>
+              <Button variant="ghost" onClick={() => setConfirmingSubmit(false)}>
                 Keep working
               </Button>
-              <Button onClick={() => closeAttempt("submit")} disabled={submitting}>
-                {submitting ? "Submitting…" : "Submit exam"}
-              </Button>
+              <Button onClick={submitNow}>Submit exam</Button>
             </div>
           </div>
         </div>
       )}
 
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 py-6">
-        <h2 className="text-xl font-semibold tracking-tight">
-          Section {section.position}: {section.title}
-        </h2>
+        {sealed ? (
+          <Sealed sync={sync} answered={answeredCount} total={total} />
+        ) : !local.ready ? (
+          <Preparing sync={sync} />
+        ) : (
+          <>
+            <h2 className="text-xl font-semibold tracking-tight">
+              Section {section.position}: {section.title}
+            </h2>
 
-        {section.questions?.map((q) => (
-          <QuestionCard
-            key={q.id}
-            question={q}
-            selected={answers[q.id] ?? null}
-            status={status[q.id]}
-            disabled={submitting}
-            onChoose={(optionId) => choose(q.id, optionId)}
-          />
-        ))}
+            {section.questions?.map((q) => (
+              <QuestionCard
+                key={q.id}
+                question={q}
+                answer={answers[q.id]}
+                confirmedUpTo={sync.confirmedUpTo}
+                disabled={!canAnswer}
+                onChoose={(optionId) => local.choose(q.id, optionId)}
+              />
+            ))}
 
-        <div className="flex items-center justify-between gap-2 pt-2">
-          <Button variant="outline" disabled={current === 1 || unlocking} onClick={() => goTo(current - 1)}>
-            <ChevronLeft /> Previous section
-          </Button>
-          {isLastSection ? (
-            <Button onClick={() => setConfirmingSubmit(true)} disabled={submitting}>
-              Finish &amp; submit
-            </Button>
-          ) : (
-            <Button disabled={unlocking} onClick={() => goTo(current + 1)}>
-              {unlocking ? <Loader2 className="animate-spin" /> : null}
-              Next section <ChevronRight />
-            </Button>
-          )}
-        </div>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <Button
+                variant="outline"
+                disabled={local.current === 1 || unlocking}
+                onClick={() => goTo(local.current - 1)}
+              >
+                <ChevronLeft /> Previous section
+              </Button>
+              {isLastSection ? (
+                <Button onClick={() => setConfirmingSubmit(true)}>Finish &amp; submit</Button>
+              ) : (
+                <Button disabled={unlocking} onClick={() => goTo(local.current + 1)}>
+                  {unlocking ? <Loader2 className="animate-spin" /> : null}
+                  Next section <ChevronRight />
+                </Button>
+              )}
+            </div>
+          </>
+        )}
       </main>
     </div>
   );
@@ -241,18 +215,21 @@ export function ExamRunner({ view }: { view: AttemptView }) {
 
 function QuestionCard({
   question,
-  selected,
-  status,
+  answer,
+  confirmedUpTo,
   disabled,
   onChoose,
 }: {
   question: ExamQuestion;
-  selected: string | null;
-  status: SaveStatus | undefined;
+  answer: LocalAnswer | undefined;
+  confirmedUpTo: number;
   disabled: boolean;
   onChoose: (optionId: string | null) => void;
 }) {
   const name = `q-${question.id}`;
+  const selected = answer?.optionId ?? null;
+  // seq 0 = came from the server's copy; otherwise synced once the server confirmed that event.
+  const saved = !answer || answer.seq === 0 ? undefined : answer.seq <= confirmedUpTo ? "synced" : "device";
 
   return (
     <section aria-labelledby={`${name}-prompt`} className="flex flex-col gap-3 rounded-xl border p-4">
@@ -260,7 +237,7 @@ function QuestionCard({
         <p id={`${name}-prompt`} className="font-medium">
           <span className="text-muted-foreground">Q{question.position}.</span> {question.prompt}
         </p>
-        <SaveIndicator status={status} />
+        <SaveIndicator state={saved} />
       </div>
       <RadioGroup
         aria-labelledby={`${name}-prompt`}
@@ -297,31 +274,130 @@ function QuestionCard({
   );
 }
 
-function SaveIndicator({ status }: { status: SaveStatus | undefined }) {
-  if (!status) return null;
-  const map = {
-    saving: { icon: <Loader2 className="size-3.5 animate-spin" />, text: "Saving", cls: "text-muted-foreground" },
-    saved: { icon: <Check className="size-3.5" />, text: "Saved", cls: "text-muted-foreground" },
-    error: { icon: <AlertCircle className="size-3.5" />, text: "Not saved", cls: "text-destructive" },
-  }[status];
+function SaveIndicator({ state }: { state: "device" | "synced" | undefined }) {
+  if (!state) return null;
+  const { icon, text } =
+    state === "synced"
+      ? { icon: <Check className="size-3.5" />, text: "Saved" }
+      : { icon: <HardDrive className="size-3.5" />, text: "Saved on this device" };
   return (
-    <span className={cn("flex shrink-0 items-center gap-1 text-xs", map.cls)} aria-live="polite">
-      {map.icon}
-      {map.text}
+    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
+      {icon}
+      {text}
     </span>
+  );
+}
+
+/** One line on how the outbox is doing. (Step 5 adds the full network badge.) */
+function SyncBadge({ sync }: { sync: SyncState }) {
+  const waiting = sync.pending > 0 ? plural(sync.pending, "change") : null;
+  const { icon, text, cls } =
+    sync.problem === "signed_out"
+      ? { icon: <AlertCircle />, text: "Signed out: sign in to sync", cls: "text-destructive" }
+      : sync.problem === "offline"
+        ? { icon: <CloudOff />, text: waiting ? `Offline · ${waiting} on device` : "Offline", cls: "text-amber-600" }
+        : sync.problem === "server"
+          ? { icon: <RefreshCw />, text: "Sync problem, retrying", cls: "text-amber-600" }
+          : waiting
+            ? { icon: <Loader2 className="animate-spin" />, text: `Syncing ${waiting}`, cls: "text-muted-foreground" }
+            : { icon: <Check />, text: "All saved", cls: "text-muted-foreground" };
+  return (
+    <span className={cn("hidden items-center gap-1 text-xs sm:flex [&>svg]:size-3.5", cls)} aria-live="polite">
+      {icon}
+      {text}
+    </span>
+  );
+}
+
+function Preparing({ sync }: { sync: SyncState }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center text-sm text-muted-foreground">
+      <Loader2 className="size-5 animate-spin" />
+      <p>{sync.problem === "offline" ? "Waiting for a connection to set up this device…" : "Preparing your exam on this device…"}</p>
+    </div>
+  );
+}
+
+function Sealed({ sync, answered, total }: { sync: SyncState; answered: number; total: number }) {
+  const waiting = sync.pending > 0;
+  return (
+    <Card className="mx-auto w-full max-w-md">
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          {waiting ? <HardDrive className="size-5 text-muted-foreground" /> : <Check className="size-5 text-primary" />}
+          <CardTitle>{waiting ? "Submitted on this device" : "Exam submitted"}</CardTitle>
+        </div>
+        <CardDescription>
+          You answered {answered} of {total} questions. Answers can&apos;t be changed anymore.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="text-sm text-muted-foreground">
+        {waiting
+          ? sync.problem === "offline"
+            ? `You're offline. ${plural(sync.pending, "change")} will be sent automatically when you're back online. Keep this page open.`
+            : `Sending ${plural(sync.pending, "change")} to the server…`
+          : "Everything reached the server."}
+      </CardContent>
+    </Card>
+  );
+}
+
+function WrongDevice({ onTakeOver }: { onTakeOver: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <main className="flex flex-1 items-center justify-center p-4">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <MonitorSmartphone className="size-5 text-muted-foreground" />
+            <CardTitle>This exam is open on another device</CardTitle>
+          </div>
+          <CardDescription>
+            An attempt runs on one device at a time. You can move it here: this device then continues from what the
+            server has. Answers the other device hasn&apos;t sent yet will be lost.
+          </CardDescription>
+        </CardHeader>
+        <CardFooter>
+          <Button
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              await onTakeOver();
+              setBusy(false);
+            }}
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            Continue on this device
+          </Button>
+        </CardFooter>
+      </Card>
+    </main>
+  );
+}
+
+function Blocked({ title, text }: { title: string; text: string }) {
+  return (
+    <main className="flex flex-1 items-center justify-center p-4">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle>{title}</CardTitle>
+          <CardDescription>{text}</CardDescription>
+        </CardHeader>
+      </Card>
+    </main>
   );
 }
 
 // ---------------------------------------------------------------------------
 
 /**
- * Milliseconds left until the deadline. The offset comes from the database
- * clock (serverNow), and time is then measured with performance.now(), which
- * is monotonic: changing the device clock doesn't move the timer.
+ * Milliseconds left until the deadline, counted from a server-clock reading
+ * (anchor) with performance.now(), which is monotonic: changing the device
+ * clock doesn't move the timer. onExpire fires once, and only while enabled.
  */
-function useCountdown(deadlineAt: string, serverNow: string, onExpire: () => void) {
-  const initial = Date.parse(deadlineAt) - Date.parse(serverNow);
-  const [remaining, setRemaining] = useState(initial);
+function useCountdown(deadlineAt: string, anchor: ClockAnchor, enabled: boolean, onExpire: () => void) {
+  const deadlineMs = Date.parse(deadlineAt);
+  const [remaining, setRemaining] = useState(deadlineMs - anchor.serverMs);
   const onExpireRef = useRef(onExpire);
 
   useEffect(() => {
@@ -329,18 +405,19 @@ function useCountdown(deadlineAt: string, serverNow: string, onExpire: () => voi
   });
 
   useEffect(() => {
-    const endsAt = performance.now() + initial;
     let expired = false;
-    const id = setInterval(() => {
-      const left = endsAt - performance.now();
+    const tick = () => {
+      const left = deadlineMs - (anchor.serverMs + performance.now() - anchor.perfMs);
       setRemaining(left);
-      if (left <= 0 && !expired) {
+      if (left <= 0 && enabled && !expired) {
         expired = true;
         onExpireRef.current();
       }
-    }, 250);
+    };
+    tick();
+    const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [initial]);
+  }, [deadlineMs, anchor, enabled]);
 
   return remaining;
 }

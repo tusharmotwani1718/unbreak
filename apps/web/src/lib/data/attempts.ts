@@ -11,6 +11,9 @@ export type AttemptRow = {
   deadlineAt: string;
   submittedAt: string | null;
   furthestSection: number;
+  confirmedUpTo: number;
+  /** Did the device's final answer-sheet hash match the server's? Null until submitted. */
+  hashMatches: boolean | null;
 };
 
 function toRow(a: {
@@ -21,6 +24,8 @@ function toRow(a: {
   deadline_at: string;
   submitted_at: string | null;
   furthest_section: number;
+  confirmed_up_to: number;
+  hash_matches: boolean | null;
 }): AttemptRow {
   return {
     id: a.id,
@@ -30,8 +35,13 @@ function toRow(a: {
     deadlineAt: a.deadline_at,
     submittedAt: a.submitted_at,
     furthestSection: a.furthest_section,
+    confirmedUpTo: a.confirmed_up_to,
+    hashMatches: a.hash_matches,
   };
 }
+
+const ATTEMPT_COLUMNS =
+  "id, exam_id, status, started_at, deadline_at, submitted_at, furthest_section, confirmed_up_to, hash_matches";
 
 /** All of a student's attempts (overdue ones are expired first). */
 export async function listStudentAttempts(studentId: string): Promise<AttemptRow[]> {
@@ -39,7 +49,7 @@ export async function listStudentAttempts(studentId: string): Promise<AttemptRow
   await db.rpc("expire_due_attempts", { p_student_id: studentId });
   const { data, error } = await db
     .from("attempts")
-    .select("id, exam_id, status, started_at, deadline_at, submitted_at, furthest_section")
+    .select(ATTEMPT_COLUMNS)
     .eq("student_id", studentId)
     .order("started_at", { ascending: false });
   if (error) throw error;
@@ -58,7 +68,7 @@ export async function getAttemptPage(attemptId: string, studentId: string): Prom
 
   const { data: attempt, error } = await db
     .from("attempts")
-    .select("id, exam_id, status, started_at, deadline_at, submitted_at, furthest_section")
+    .select(ATTEMPT_COLUMNS)
     .eq("id", attemptId)
     .eq("student_id", studentId)
     .maybeSingle();
@@ -96,12 +106,14 @@ export async function getAttemptPage(attemptId: string, studentId: string): Prom
     kind: "running",
     view: {
       attemptId: row.id,
+      examId: row.examId,
       examTitle: tree.title,
       startedAt: row.startedAt,
       deadlineAt: row.deadlineAt,
       serverNow: nowRes.data,
       graceSeconds: graceRes.data,
       furthestSection: row.furthestSection,
+      confirmedUpTo: row.confirmedUpTo,
       sections: toStudentSections(tree, row.furthestSection),
       answers,
     },

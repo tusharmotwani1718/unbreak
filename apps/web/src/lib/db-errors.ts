@@ -7,6 +7,9 @@ const MESSAGES: Record<string, string> = {
   QUESTION_NOT_IN_EXAM: "That question isn't part of this exam.",
   INVALID_OPTION: "That option isn't valid for this question.",
   INVALID_SECTION: "That section doesn't exist.",
+  WRONG_DEVICE: "This attempt is open on another device.",
+  SEQ_GAP: "Answers arrived out of order.",
+  INVALID_EVENT: "The device sent an invalid change.",
   NOT_FOUND: "Not found.",
 };
 

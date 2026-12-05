@@ -56,10 +56,14 @@ export type Database = {
       }
       attempts: {
         Row: {
+          client_id: string | null
+          confirmed_up_to: number
           created_at: string
           deadline_at: string
           exam_id: string
+          final_hash: string | null
           furthest_section: number
+          hash_matches: boolean | null
           id: string
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
@@ -68,10 +72,14 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          client_id?: string | null
+          confirmed_up_to?: number
           created_at?: string
           deadline_at: string
           exam_id: string
+          final_hash?: string | null
           furthest_section?: number
+          hash_matches?: boolean | null
           id?: string
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
@@ -79,10 +87,14 @@ export type Database = {
           submitted_at?: string | null
         }
         Update: {
+          client_id?: string | null
+          confirmed_up_to?: number
           created_at?: string
           deadline_at?: string
           exam_id?: string
+          final_hash?: string | null
           furthest_section?: number
+          hash_matches?: boolean | null
           id?: string
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
@@ -241,9 +253,18 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      answer_sheet_hash: { Args: { p_attempt_id: string }; Returns: string }
       attempt_grace_seconds: {
         Args: Record<PropertyKey, never>
         Returns: number
+      }
+      claim_attempt: {
+        Args: {
+          p_attempt_id: string
+          p_client_id: string
+          p_student_id: string
+        }
+        Returns: Json
       }
       compact_positions: { Args: { p_exam_id: string }; Returns: undefined }
       expire_due_attempts: {
@@ -253,10 +274,14 @@ export type Database = {
       lock_open_attempt: {
         Args: { p_attempt_id: string; p_student_id: string }
         Returns: {
+          client_id: string | null
+          confirmed_up_to: number
           created_at: string
           deadline_at: string
           exam_id: string
+          final_hash: string | null
           furthest_section: number
+          hash_matches: boolean | null
           id: string
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
@@ -282,23 +307,18 @@ export type Database = {
         Args: { p_attempt_id: string; p_position: number; p_student_id: string }
         Returns: number
       }
-      save_answer: {
-        Args: {
-          p_attempt_id: string
-          p_option_id: string
-          p_question_id: string
-          p_student_id: string
-        }
-        Returns: undefined
-      }
       server_now: { Args: Record<PropertyKey, never>; Returns: string }
       start_attempt: {
         Args: { p_exam_id: string; p_student_id: string }
         Returns: {
+          client_id: string | null
+          confirmed_up_to: number
           created_at: string
           deadline_at: string
           exam_id: string
+          final_hash: string | null
           furthest_section: number
+          hash_matches: boolean | null
           id: string
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
@@ -312,25 +332,14 @@ export type Database = {
           isSetofReturn: false
         }
       }
-      submit_attempt: {
-        Args: { p_attempt_id: string; p_student_id: string }
-        Returns: {
-          created_at: string
-          deadline_at: string
-          exam_id: string
-          furthest_section: number
-          id: string
-          started_at: string
-          status: Database["public"]["Enums"]["attempt_status"]
-          student_id: string
-          submitted_at: string | null
+      sync_events: {
+        Args: {
+          p_attempt_id: string
+          p_client_id: string
+          p_events: Json
+          p_student_id: string
         }
-        SetofOptions: {
-          from: "*"
-          to: "attempts"
-          isOneToOne: true
-          isSetofReturn: false
-        }
+        Returns: Json
       }
     }
     Enums: {

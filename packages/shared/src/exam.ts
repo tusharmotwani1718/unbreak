@@ -20,6 +20,7 @@ export type ExamSection = {
 /** Everything the exam page needs to run an in-progress attempt. */
 export type AttemptView = {
   attemptId: string;
+  examId: string;
   examTitle: string;
   startedAt: string;
   deadlineAt: string;
@@ -27,6 +28,8 @@ export type AttemptView = {
   serverNow: string;
   graceSeconds: number;
   furthestSection: number;
+  /** Highest event number the server has applied (see sync_events). */
+  confirmedUpTo: number;
   sections: ExamSection[];
   /** questionId -> selected option id */
   answers: Record<string, string>;

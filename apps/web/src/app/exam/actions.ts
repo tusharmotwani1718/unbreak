@@ -1,6 +1,5 @@
 "use server";
 
-import { refresh } from "next/cache";
 import { z } from "zod";
 import type { ExamSection } from "@unbreak/shared";
 import { requireRole } from "@/lib/auth";
@@ -17,32 +16,12 @@ const fail = (error: { message?: string } | null, fallback?: string): Fail => ({
 
 const uuid = z.uuid();
 
-export type SaveAnswerResult = { ok: true } | Fail;
-
-/** Save (optionId) or clear (null) the answer to one question. Online-only for now. */
-export async function saveAnswer(
-  attemptId: string,
-  questionId: string,
-  optionId: string | null,
-): Promise<SaveAnswerResult> {
-  const student = await requireRole("student");
-  if (!uuid.safeParse(attemptId).success || !uuid.safeParse(questionId).success) {
-    return fail(null, "Invalid request.");
-  }
-  if (optionId !== null && !/^[a-z]$/.test(optionId)) return fail(null, "Invalid option.");
-
-  const { error } = await createAdminClient().rpc("save_answer", {
-    p_attempt_id: attemptId,
-    p_student_id: student.id,
-    p_question_id: questionId,
-    p_option_id: optionId,
-  });
-  return error ? fail(error) : { ok: true };
-}
-
 export type ReachSectionResult = { ok: true; furthestSection: number; sections: ExamSection[] } | Fail;
 
-/** Move forward to a section: the server records it and hands back its questions. */
+/**
+ * Move forward to a section: the server records it and hands back its questions.
+ * Online-only until step 7 (encrypted lobby + key release).
+ */
 export async function reachSection(attemptId: string, position: number): Promise<ReachSectionResult> {
   const student = await requireRole("student");
   if (!uuid.safeParse(attemptId).success || !Number.isInteger(position)) return fail(null, "Invalid request.");
@@ -67,17 +46,22 @@ export async function reachSection(attemptId: string, position: number): Promise
   return { ok: true, furthestSection: furthest, sections: toStudentSections(tree, furthest) };
 }
 
-export type SubmitResult = { ok: true } | Fail;
+export type ClaimResult = { ok: true } | Fail;
 
-export async function submitAttempt(attemptId: string): Promise<SubmitResult> {
+/**
+ * Move this attempt to the calling device (clientId). Anything the previous
+ * device hadn't synced is lost; its next sync is refused with WRONG_DEVICE.
+ */
+export async function claimAttempt(attemptId: string, clientId: string): Promise<ClaimResult> {
   const student = await requireRole("student");
-  if (!uuid.safeParse(attemptId).success) return fail(null, "Invalid request.");
+  if (!uuid.safeParse(attemptId).success || !uuid.safeParse(clientId).success) {
+    return fail(null, "Invalid request.");
+  }
 
-  const { error } = await createAdminClient().rpc("submit_attempt", {
+  const { error } = await createAdminClient().rpc("claim_attempt", {
     p_attempt_id: attemptId,
     p_student_id: student.id,
+    p_client_id: clientId,
   });
-  // Either way the page should now show the closed state.
-  refresh();
   return error ? fail(error) : { ok: true };
 }
