@@ -56,8 +56,14 @@ export const THRESHOLDS = {
   /** Throughput, bits per second (only matters for downloads). */
   throughputFairBps: 1_000_000,
   throughputBadBps: 250_000,
-  /** Server processing time (from Server-Timing) that counts as a slow server. */
-  serverSlowMs: 800,
+  /**
+   * Server processing time (Server-Timing) that counts as a slow server:
+   * over 2 × its own normal and over 1.5 s. Relative, because a remote
+   * database makes 400–800 ms perfectly normal for us.
+   */
+  serverSlow: { factor: 2, minMs: 1_500 },
+  /** 5xx replies to app requests in a row that also mean a struggling server. */
+  serverErrorsSlow: 2,
 };
 
 export const PREDICTION = {

@@ -15,6 +15,8 @@ import {
 } from "@/lib/local/attempt-store";
 import { clientId, type LocalAnswer, type LocalSection } from "@/lib/local/db";
 import { SyncEngine, type ClockAnchor, type SyncState } from "@/lib/local/sync";
+import { SYNC } from "@/lib/local/sync-policy";
+import type { NetworkSnapshot } from "@/lib/network/types";
 import { claimAttempt } from "../actions";
 
 export type { ClockAnchor };
@@ -28,15 +30,20 @@ const IDLE_SYNC: SyncState = {
   closedStatus: null,
   wrongDevice: false,
   clock: { serverMs: 0, perfMs: 0 },
+  plan: { label: "starting", paused: false, batchSize: SYNC.batchSmall, compress: false },
+  nextSendAt: null,
+  lastBatch: null,
+  requests: 0,
 };
 const noSubscribe = () => () => {};
 const idle = () => IDLE_SYNC;
 
 /**
  * The exam as this device holds it. Answers are read from and written to
- * IndexedDB; the sync engine sends them to the server in the background.
+ * IndexedDB; the sync engine sends them to the server in the background, at
+ * the pace the network mode calls for.
  */
-export function useLocalAttempt(view: AttemptView) {
+export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | null) {
   const [loaded, setLoaded] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -73,6 +80,8 @@ export function useLocalAttempt(view: AttemptView) {
           pending,
           confirmedUpTo: opened.attempt.confirmedUpTo,
           clock: { serverMs: opened.serverNowMs, perfMs: performance.now() },
+          deadlineAt: opened.attempt.deadlineAt,
+          sealed: opened.attempt.sealed,
         });
         started.start();
         setEngine(started);
@@ -91,6 +100,13 @@ export function useLocalAttempt(view: AttemptView) {
 
   const sync = useSyncExternalStore(engine?.subscribe ?? noSubscribe, engine?.getState ?? idle, idle);
 
+  // The outbox follows the network mode and the server's health.
+  const mode = network?.mode ?? null;
+  const serverSlow = network?.server?.slow ?? false;
+  useEffect(() => {
+    engine?.setNetwork(mode, serverSlow);
+  }, [engine, mode, serverSlow]);
+
   /** Section list from the page, with questions from the device for unlocked ones. */
   const sections: ExamSection[] = useMemo(() => {
     const byId = new Map(localSections.map((s) => [s.sectionId, s]));
@@ -102,7 +118,7 @@ export function useLocalAttempt(view: AttemptView) {
       try {
         const answer = await recordAnswer(view.attemptId, questionId, optionId);
         setAnswers((prev) => ({ ...prev, [questionId]: answer }));
-        engine?.kick();
+        engine?.changed("answer");
       } catch (error) {
         if (error instanceof SealedError) {
           setSealed(true);
@@ -118,7 +134,7 @@ export function useLocalAttempt(view: AttemptView) {
   const submit = useCallback(async () => {
     await recordSubmit(view.attemptId);
     setSealed(true);
-    engine?.kick();
+    engine?.changed("submit");
   }, [engine, view.attemptId]);
 
   const showSection = useCallback(

@@ -32,6 +32,39 @@ const body = z.object({
   events: z.array(event).max(MAX_SYNC_BATCH),
 });
 
+/** Decompressed body limit (200 events are ~30 KB): a gzip bomb stops here. */
+const MAX_BODY_BYTES = 256 * 1024;
+
+/**
+ * Local testing only: pretend the server is slow (fast network, slow server),
+ * which Toxiproxy can't do because it slows the pings too. Unset = no delay.
+ */
+const DEBUG_DELAY_MS = Number(process.env.SYNC_DEBUG_DELAY_MS) || 0;
+
+/** The JSON body, gunzipped first when the client compressed it (constrained/recovery batches). */
+async function readBody(request: Request): Promise<unknown> {
+  try {
+    if (request.headers.get("content-encoding") !== "gzip") return await request.json();
+    if (!request.body) return null;
+    const reader = request.body.pipeThrough(new DecompressionStream("gzip")).getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(await new Blob(chunks).text());
+  } catch {
+    return null;
+  }
+}
+
 const HTTP_STATUS: Record<SyncErrorCode, number> = {
   UNAUTHORIZED: 401,
   BAD_REQUEST: 400,
@@ -69,7 +102,9 @@ export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user || user.role !== "student") return fail("UNAUTHORIZED", "Sign in again to keep syncing.");
 
-  const parsed = body.safeParse(await request.json().catch(() => null));
+  if (DEBUG_DELAY_MS > 0) await new Promise((resolve) => setTimeout(resolve, DEBUG_DELAY_MS));
+
+  const parsed = body.safeParse(await readBody(request));
   if (!parsed.success) return fail("BAD_REQUEST", "Malformed sync request.");
   const { attemptId, clientId, events } = parsed.data;
 

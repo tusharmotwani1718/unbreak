@@ -1,7 +1,7 @@
 import type { AttemptStatus } from "./index";
 
-/** Most events one sync request may carry. */
-export const MAX_SYNC_BATCH = 50;
+/** Most events one sync request may carry (the client sends 50 or 200, depending on the network mode). */
+export const MAX_SYNC_BATCH = 200;
 
 /** One change, numbered by the device. Answers with optionId null clear the question. */
 export type SyncEvent =

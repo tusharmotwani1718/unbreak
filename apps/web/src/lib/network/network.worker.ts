@@ -40,8 +40,11 @@ async function ping(): Promise<PingReading> {
     performance.clearResourceTimings(); // only pings live here; keep the buffer from filling up
     const precise = entry !== undefined && entry.requestStart > 0 && entry.responseStart > 0;
     const rtt = precise ? entry.responseStart - entry.requestStart : stopwatch;
-    // The first ping always pays for DNS/TCP setup; later ones do if the connection was closed meanwhile.
-    const setup = n === 1 || (entry !== undefined && entry.connectEnd > entry.connectStart);
+    // A ping on a new connection pays for DNS/TCP/TLS setup first. The precise
+    // RTT starts at requestStart, which is AFTER that setup, so it stays clean.
+    // Only a stopwatch reading includes the setup: then it can't be trusted.
+    const newConnection = n === 1 || (entry !== undefined && entry.connectEnd > entry.connectStart);
+    const setup = !precise && newConnection;
 
     if (response.status >= 500) return { at: Date.now(), ok: false, rtt: null, failure: "server", setup, downloading };
     return { at: Date.now(), ok: true, rtt, failure: null, setup, downloading };

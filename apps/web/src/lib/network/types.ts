@@ -15,7 +15,7 @@ export type PingReading = {
   /** Network round trip in ms, when ok. */
   rtt: number | null;
   failure: FailureKind | null;
-  /** Had to open a new connection: the RTT includes the handshake. Not trusted. */
+  /** The RTT includes connection setup (only possible with stopwatch timing). Not trusted. */
   setup: boolean;
   /** A download was in flight: the RTT may be queued behind it. Not trusted. */
   downloading: boolean;
@@ -61,7 +61,8 @@ export type NetworkSnapshot = {
   timeUntilBadSec: number | null;
   failures: { recent: number; window: number; consecutive: number; server: number };
   throughput: ThroughputInfo | null;
-  server: { lastMs: number; smoothedMs: number; slow: boolean } | null;
+  /** App requests' server processing time (from Server-Timing), and whether the server is struggling. */
+  server: { lastMs: number; smoothedMs: number; normalMs: number; errorsInRow: number; slow: boolean } | null;
   netInfo: NetInfo | null;
   browserOnline: boolean;
   /** Points each signal contributed to the probability. */

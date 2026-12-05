@@ -175,3 +175,36 @@ describe("cleaning and stepping down", () => {
     expect(last.health).toBe("good");
   });
 });
+
+describe("server health (from app requests)", () => {
+  const req = (engine: NetworkEngine, serverMs: number | null, failure: "server" | null = null) =>
+    engine.addRequest({ ok: failure === null, failure, serverMs });
+  const serverOf = (engine: NetworkEngine) =>
+    engine.addPing({ at: 0, ok: true, rtt: 5, failure: null, setup: false, downloading: false }).server!;
+
+  test("600 ms is normal for a remote database; tripling it is slow", () => {
+    const engine = new NetworkEngine(0);
+    for (let i = 0; i < 10; i++) req(engine, 600);
+    expect(serverOf(engine).slow).toBe(false);
+    for (let i = 0; i < 4; i++) req(engine, 1_900);
+    expect(serverOf(engine).slow).toBe(true);
+    expect(serverOf(engine).normalMs).toBeLessThan(800); // didn't learn the slow values
+  });
+
+  test("a fast server getting a bit slower isn't 'slow' below 1.5 s", () => {
+    const engine = new NetworkEngine(0);
+    for (let i = 0; i < 10; i++) req(engine, 50);
+    for (let i = 0; i < 5; i++) req(engine, 900);
+    expect(serverOf(engine).slow).toBe(false);
+  });
+
+  test("two 5xx in a row mean a struggling server; a success clears it", () => {
+    const engine = new NetworkEngine(0);
+    req(engine, 100);
+    req(engine, null, "server");
+    req(engine, null, "server");
+    expect(serverOf(engine).slow).toBe(true);
+    req(engine, 100);
+    expect(serverOf(engine).slow).toBe(false);
+  });
+});

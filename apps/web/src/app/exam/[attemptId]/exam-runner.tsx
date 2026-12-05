@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   HardDrive,
   Loader2,
   Lock,
@@ -16,12 +17,14 @@ import {
 import { toast } from "sonner";
 import type { AttemptView, ExamQuestion } from "@unbreak/shared";
 import { DebugPanel } from "@/components/network/debug-panel";
+import { reportNetworkMode } from "@/components/service-worker";
 import { NetworkBadge, OfflineBanner } from "@/components/network/network-status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useNetwork } from "@/hooks/use-network";
+import { useNow } from "@/hooks/use-now";
 import type { LocalAnswer } from "@/lib/local/db";
 import type { SyncState } from "@/lib/local/sync";
 import { cn } from "@/lib/utils";
@@ -35,11 +38,11 @@ import { useLocalAttempt, type ClockAnchor } from "./use-local-attempt";
  */
 export function ExamRunner({ view }: { view: AttemptView }) {
   const router = useRouter();
-  const local = useLocalAttempt(view);
+  const network = useNetwork();
+  const local = useLocalAttempt(view, network);
   const { sync, sealed, sections, answers } = local;
   const [unlocking, setUnlocking] = useState(false);
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
-  const network = useNetwork();
   const searchParams = useSearchParams();
   const [debugOpen, setDebugOpen] = useState(() => searchParams.get("debug") === "1");
 
@@ -59,6 +62,11 @@ export function ExamRunner({ view }: { view: AttemptView }) {
   const section = sections.find((s) => s.position === local.current) ?? sections[0];
   const isLastSection = local.current === sections.length;
   const canAnswer = local.ready && !sealed;
+
+  // Keep the service worker's idea of the network mode fresh (every snapshot).
+  useEffect(() => {
+    if (network) reportNetworkMode(network.mode);
+  }, [network]);
 
   // The server says the attempt is over: show its closed page.
   useEffect(() => {
@@ -226,7 +234,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
         )}
       </main>
 
-      {debugOpen && <DebugPanel snapshot={network} onClose={() => setDebugOpen(false)} />}
+      {debugOpen && <DebugPanel snapshot={network} sync={sync} onClose={() => setDebugOpen(false)} />}
     </div>
   );
 }
@@ -310,21 +318,28 @@ function SaveIndicator({ state }: { state: "device" | "synced" | undefined }) {
 
 /** One line on how the outbox is doing (the connection itself has its own badge). */
 function SyncBadge({ sync }: { sync: SyncState }) {
+  const now = useNow(1000);
   const waiting = sync.pending > 0 ? plural(sync.pending, "change") : null;
-  const { icon, text, cls } =
+  // Seconds until a held-back batch goes out (constrained / slow server).
+  const dueIn = sync.nextSendAt === null || sync.syncing ? null : Math.ceil((sync.nextSendAt - now) / 1000);
+  const { icon, text, extra, cls } =
     sync.problem === "signed_out"
-      ? { icon: <AlertCircle />, text: "Signed out: sign in to sync", cls: "text-destructive" }
-      : sync.problem === "offline"
-        ? { icon: <HardDrive />, text: waiting ? `${waiting} on device` : "Saved on device", cls: "text-muted-foreground" }
+      ? { icon: <AlertCircle />, text: "Signed out: sign in to sync", extra: null, cls: "text-destructive" }
+      : sync.plan.paused || sync.problem === "offline"
+        ? { icon: <HardDrive />, text: waiting ? `${waiting} on device` : "Saved on device", extra: null, cls: "text-muted-foreground" }
         : sync.problem === "server"
-          ? { icon: <RefreshCw />, text: "Sync problem, retrying", cls: "text-amber-600" }
-          : waiting
-            ? { icon: <Loader2 className="animate-spin" />, text: `Syncing ${waiting}`, cls: "text-muted-foreground" }
-            : { icon: <Check />, text: "All saved", cls: "text-muted-foreground" };
+          ? { icon: <RefreshCw />, text: "Sync problem, retrying", extra: null, cls: "text-amber-600" }
+          : waiting && dueIn !== null && dueIn > 1
+            ? { icon: <Clock />, text: `${waiting} queued`, extra: ` · sending in ${dueIn}s`, cls: "text-muted-foreground" }
+            : waiting
+              ? { icon: <Loader2 className="animate-spin" />, text: `Syncing ${waiting}`, extra: null, cls: "text-muted-foreground" }
+              : { icon: <Check />, text: "All saved", extra: null, cls: "text-muted-foreground" };
   return (
     <span className={cn("hidden items-center gap-1 text-xs sm:flex [&>svg]:size-3.5", cls)} aria-live="polite">
       {icon}
       {text}
+      {/* The ticking part stays out of the live region, so screen readers aren't told every second. */}
+      {extra && <span aria-hidden>{extra}</span>}
     </span>
   );
 }

@@ -4,8 +4,11 @@
 // site makes, even when the page is reloaded with no network. It decides, per
 // request, whether to go to the network or answer from Cache Storage:
 //
-//   page loads (HTML)      network first; if it fails (or is slower than
-//                          NAV_TIMEOUT_MS) answer with the saved copy
+//   page loads (HTML)      depends on the network mode the page reports (step 6):
+//                            normal / cautious / recovery: network first; if it
+//                              fails or is slower than NAV_TIMEOUT_MS, the saved copy
+//                            constrained: the saved copy at once, refreshed in the background
+//                            offline: the saved copy only, without trying the network
 //   /_next/static/*        cache first: file names contain a content hash, so
 //                          a saved copy can never be out of date
 //   /api/* (sync, ping)    never touched: a cached ping measures nothing and a
@@ -26,6 +29,13 @@ const NAV_TIMEOUT_MS = 4000;
 
 // Pages a student may need to reload offline.
 const OFFLINE_PAGES = [/^\/exam\/[^/]+\/?$/, /^\/student\/?$/];
+
+// The network mode the page last reported. Trusted only while fresh: the page
+// re-reports with every ping snapshot (at most ~18 s apart), so an old report
+// (tab closed, worker restarted) never pins later visits to "offline".
+const MODE_FRESH_MS = 30_000;
+let reportedMode = { mode: "normal", at: 0 };
+const currentMode = () => (Date.now() - reportedMode.at < MODE_FRESH_MS ? reportedMode.mode : "normal");
 
 const isOfflinePage = (pathname) => OFFLINE_PAGES.some((re) => re.test(pathname));
 const isStatic = (url) => url.pathname.startsWith("/_next/static/") || url.pathname === "/favicon.ico";
@@ -66,11 +76,17 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
+    const mode = currentMode();
+    if (mode === "offline" && isOfflinePage(url.pathname)) {
+      // Device only: trying the network would just hang until it fails.
+      event.respondWith(savedPage(url).then((saved) => saved ?? fetchPage(request, url).catch(() => offlinePage())));
+      return;
+    }
     const network = fetchPage(request, url);
     // Keep the worker alive until the fresh copy is saved, even if the saved
     // copy was already handed to the page.
     event.waitUntil(network.catch(() => {}));
-    event.respondWith(respondToPage(url, network));
+    event.respondWith(mode === "constrained" ? deviceFirst(url, network) : respondToPage(url, network));
     return;
   }
 
@@ -88,10 +104,18 @@ async function fetchPage(request, url) {
   return response;
 }
 
+async function savedPage(url) {
+  if (!isOfflinePage(url.pathname)) return undefined;
+  return (await caches.open(PAGE_CACHE)).match(pageKey(url));
+}
+
+/** Constrained: the saved copy right away; the network request still refreshes it for next time. */
+async function deviceFirst(url, network) {
+  return (await savedPage(url)) ?? network.catch(() => offlinePage());
+}
+
 async function respondToPage(url, network) {
-  const saved = isOfflinePage(url.pathname)
-    ? await (await caches.open(PAGE_CACHE)).match(pageKey(url))
-    : undefined;
+  const saved = await savedPage(url);
 
   if (!saved) {
     // Nothing to fall back to: wait for the network however long it takes.
@@ -146,6 +170,7 @@ self.addEventListener("message", (event) => {
   const message = event.data;
   if (message?.type === "WARM") event.waitUntil(warm(message.page, message.assets ?? []));
   if (message?.type === "CLEAR_PAGES") event.waitUntil(caches.delete(PAGE_CACHE));
+  if (message?.type === "MODE") reportedMode = { mode: message.mode, at: Date.now() };
 });
 
 /**

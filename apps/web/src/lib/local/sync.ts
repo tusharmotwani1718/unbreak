@@ -1,21 +1,23 @@
 import {
-  MAX_SYNC_BATCH,
   type AttemptStatus,
   type SyncEvent,
   type SyncRequest,
   type SyncResponse,
 } from "@unbreak/shared";
+import { trackedFetch } from "@/lib/network/tracked-fetch";
+import type { Mode } from "@/lib/network/types";
 import { countPending, markConfirmed, pendingEvents } from "./attempt-store";
 import type { LocalEvent } from "./db";
-import { trackedFetch } from "@/lib/network/tracked-fetch";
+import { planSync, SYNC, type SyncPlan } from "./sync-policy";
 
-// The outbox sender. One request at a time: take the oldest pending events
-// (up to MAX_SYNC_BATCH), POST them, mark everything up to the server's
-// confirmedUpTo as confirmed, repeat until nothing is pending. Any failure
-// just means "try again later": resending is harmless on the server.
+// The outbox sender. One request at a time: take the oldest pending events,
+// POST them, mark everything up to the server's confirmedUpTo as confirmed.
+// Resending is harmless on the server, so any failure just means "later".
 //
-// Timing here is deliberately simple (send right away, back off on failure).
-// Step 6 makes it depend on the network mode.
+// WHEN to send and HOW (batch size, gzip, retry delay) is decided by the sync
+// policy (sync-policy.ts) from the network mode, the server's health, the
+// queue and the clock. This class only keeps the facts the policy needs and
+// runs a single timer for the next send.
 
 /** A server-clock reading and the performance.now() at which it was true. */
 export type ClockAnchor = { serverMs: number; perfMs: number };
@@ -35,17 +37,21 @@ export type SyncState = {
   wrongDevice: boolean;
   /** Latest server-clock reading, for the timer. Replaced only when it moved noticeably. */
   clock: ClockAnchor;
+  /** What the policy says right now. */
+  plan: Pick<SyncPlan, "label" | "paused" | "batchSize" | "compress">;
+  /** When the next request is due (wall clock), or null. */
+  nextSendAt: number | null;
+  lastBatch: { events: number; bytes: number; sentBytes: number; ms: number; at: number } | null;
+  /** Requests sent since the page opened. */
+  requests: number;
 };
 
-const RETRY_MIN_MS = 1_000;
-const RETRY_MAX_MS = 15_000;
-// A request that hangs (a black-holed connection) must not block the queue forever.
-const REQUEST_TIMEOUT_MS = 15_000;
 // Re-anchor the timer only when the new reading differs by more than this,
 // so the countdown doesn't twitch by a few milliseconds on every sync.
 const CLOCK_TOLERANCE_MS = 500;
+const SIGNED_OUT_RETRY_MS = 30_000;
 
-type Outcome = "ok" | "retry" | "halt";
+type Outcome = { kind: "ok" } | { kind: "retry"; delayMs: number } | { kind: "halt" };
 
 function toWire(e: LocalEvent): SyncEvent {
   return e.type === "answer"
@@ -59,27 +65,58 @@ async function withLock(name: string, fn: () => Promise<void>): Promise<void> {
   else await fn();
 }
 
+async function gzip(text: string): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Retry-After: seconds, or an HTTP date. */
+function retryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const secs = Number(header);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, at - Date.now());
+}
+
 export class SyncEngine {
   private state: SyncState;
   private listeners = new Set<() => void>();
-  private running = false;
-  private again = false;
   private stopped = false;
-  private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private retryDelay = RETRY_MIN_MS;
+  private running = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  // Facts for the policy.
+  private network: { mode: Mode | null; serverSlow: boolean } = { mode: null, serverSlow: false };
+  private lastChangeAt = 0;
+  private firstChangeAt = 0;
+  private lastSendAt = 0;
+  private notBefore = 0;
+  private serverErrors = 0;
+  private submitPending: boolean;
+  private readonly deadlineMs: number;
 
   constructor(
     private readonly attemptId: string,
     private readonly clientId: string,
-    initial: { pending: number; confirmedUpTo: number; clock: ClockAnchor },
+    initial: { pending: number; confirmedUpTo: number; clock: ClockAnchor; deadlineAt: string; sealed: boolean },
   ) {
+    this.deadlineMs = Date.parse(initial.deadlineAt);
+    // Sealed with events still pending: the submission is among them.
+    this.submitPending = initial.sealed && initial.pending > 0;
     this.state = {
-      ...initial,
+      pending: initial.pending,
+      confirmedUpTo: initial.confirmedUpTo,
+      clock: initial.clock,
       connected: false,
       syncing: false,
       problem: null,
       closedStatus: null,
       wrongDevice: false,
+      plan: { label: "starting", paused: false, batchSize: SYNC.batchSmall, compress: false },
+      nextSendAt: null,
+      lastBatch: null,
+      requests: 0,
     };
   }
 
@@ -95,70 +132,112 @@ export class SyncEngine {
     this.listeners.forEach((l) => l());
   }
 
-  // ---- lifecycle -----------------------------------------------------------
+  // ---- inputs ----------------------------------------------------------------
   start() {
-    window.addEventListener("online", this.kick);
-    this.kick();
+    window.addEventListener("online", this.schedule);
+    this.schedule();
   }
 
   stop() {
     this.stopped = true;
-    clearTimeout(this.retryTimer);
-    window.removeEventListener("online", this.kick);
+    clearTimeout(this.timer);
+    window.removeEventListener("online", this.schedule);
   }
 
-  /** Something was saved locally, or the network is back: sync now. */
-  kick = () => {
-    if (this.stopped) return;
-    if (this.running) {
-      this.again = true;
-      return;
-    }
-    void this.run();
-  };
+  /** A change was saved on this device. */
+  changed(kind: "answer" | "submit") {
+    const now = Date.now();
+    this.firstChangeAt ||= now;
+    this.lastChangeAt = now;
+    if (kind === "submit") this.submitPending = true;
+    this.set({ pending: this.state.pending + 1 });
+    this.schedule();
+  }
 
-  // ---- the loop ------------------------------------------------------------
+  /** The network monitor's view changed. */
+  setNetwork(mode: Mode | null, serverSlow: boolean) {
+    const entered = mode !== this.network.mode ? mode : null;
+    this.network = { mode, serverSlow };
+    // An outage is predicted, or we just came back: don't sit on a failure's retry delay.
+    if (entered === "cautious" || entered === "recovery") this.notBefore = 0;
+    this.schedule();
+  }
+
+  // ---- scheduling ------------------------------------------------------------
   private halted() {
     return this.stopped || this.state.wrongDevice || this.state.closedStatus !== null;
   }
 
+  private plan(now: number): SyncPlan {
+    const { serverMs, perfMs } = this.state.clock;
+    const serverNow = serverMs + (performance.now() - perfMs);
+    return planSync({
+      mode: this.network.mode,
+      serverSlow: this.network.serverSlow,
+      pending: this.state.pending,
+      needsHello: !this.state.connected,
+      submitPending: this.submitPending,
+      msLeft: this.deadlineMs - serverNow,
+      now,
+      lastChangeAt: this.lastChangeAt,
+      firstChangeAt: this.firstChangeAt,
+      lastSendAt: this.lastSendAt,
+      notBefore: this.notBefore,
+    });
+  }
+
+  /** (Re)plan the next send. While a send is running, it re-plans when done. */
+  schedule = () => {
+    clearTimeout(this.timer);
+    if (this.halted()) {
+      this.set({ nextSendAt: null });
+      return;
+    }
+    if (this.running) return;
+    const now = Date.now();
+    const plan = this.plan(now);
+    this.set({
+      plan: { label: plan.label, paused: plan.paused, batchSize: plan.batchSize, compress: plan.compress },
+      nextSendAt: plan.sendAt,
+    });
+    if (plan.sendAt !== null) this.timer = setTimeout(() => void this.run(), plan.sendAt - now);
+  };
+
   private async run() {
+    if (this.running || this.halted()) return;
     this.running = true;
-    clearTimeout(this.retryTimer);
     try {
-      do {
-        this.again = false;
-        await withLock(`unbreak-sync:${this.attemptId}`, () => this.drain());
-      } while (this.again && !this.halted());
+      await withLock(`unbreak-sync:${this.attemptId}`, () => this.drain());
     } finally {
       this.running = false;
+      this.schedule();
     }
   }
 
+  /** Send batches for as long as the policy says one is due now. */
   private async drain() {
     while (!this.halted()) {
-      const batch = await pendingEvents(this.attemptId, MAX_SYNC_BATCH);
-      // Nothing to send. The first time, still say hello: that binds this
-      // device to the attempt and tells us if it ended meanwhile.
+      const now = Date.now();
+      const plan = this.plan(now);
+      if (plan.sendAt === null || plan.sendAt > now) return;
+
+      const batch = await pendingEvents(this.attemptId, plan.batchSize);
       if (batch.length === 0 && this.state.connected) {
         this.set({ pending: 0 });
         return;
       }
 
-      this.set({ syncing: true });
-      const outcome = await this.send(batch);
+      // Everything changed so far is in this batch (or an earlier one).
+      this.firstChangeAt = 0;
+      this.lastChangeAt = 0;
+      this.lastSendAt = now;
+      this.set({ syncing: true, nextSendAt: null, requests: this.state.requests + 1 });
+      const outcome = await this.send(batch, plan.compress, plan.retryMs);
       this.set({ syncing: false });
 
-      if (outcome === "retry") this.scheduleRetry();
-      if (outcome !== "ok" || batch.length === 0) return;
+      if (outcome.kind === "retry") this.notBefore = Date.now() + outcome.delayMs;
+      if (outcome.kind !== "ok" || batch.length === 0) return;
     }
-  }
-
-  private scheduleRetry() {
-    if (this.halted()) return;
-    clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(this.kick, this.retryDelay);
-    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
   }
 
   /** Does this reading disagree with the current anchor by more than the tolerance? */
@@ -167,8 +246,20 @@ export class SyncEngine {
     return Math.abs(projected - next.serverMs) > CLOCK_TOLERANCE_MS;
   }
 
-  private async send(batch: LocalEvent[]): Promise<Outcome> {
-    const body: SyncRequest = { attemptId: this.attemptId, clientId: this.clientId, events: batch.map(toWire) };
+  private serverBackoff(retryAfter: number | null) {
+    this.serverErrors++;
+    const steps = SYNC.serverBackoffMs;
+    return retryAfter ?? steps[Math.min(this.serverErrors - 1, steps.length - 1)];
+  }
+
+  // ---- one request -----------------------------------------------------------
+  private async send(batch: LocalEvent[], compress: boolean, retryMs: number): Promise<Outcome> {
+    const json = JSON.stringify({
+      attemptId: this.attemptId,
+      clientId: this.clientId,
+      events: batch.map(toWire),
+    } satisfies SyncRequest);
+    const zipped = compress && json.length > SYNC.compressOverBytes ? await gzip(json) : null;
     const key = batch.length
       ? `${this.attemptId}:${batch[0].seq}-${batch[batch.length - 1].seq}`
       : `${this.attemptId}:hello`;
@@ -177,33 +268,56 @@ export class SyncEngine {
     const sentWall = Date.now();
     const result = await trackedFetch("/api/sync", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-      body: JSON.stringify(body),
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": key,
+        ...(zipped ? { "Content-Encoding": "gzip" } : {}),
+      },
+      body: zipped ?? json,
       cache: "no-store",
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      timeoutMs: SYNC.requestTimeoutMs,
     });
+    this.set({
+      lastBatch: {
+        events: batch.length,
+        bytes: json.length,
+        sentBytes: zipped?.byteLength ?? json.length,
+        ms: result.totalMs,
+        at: Date.now(),
+      },
+    });
+
     if (!result.response) {
       // No response at all: offline, or the request timed out.
       this.set({ problem: "offline" });
-      return "retry";
+      return { kind: "retry", delayMs: retryMs };
     }
+    const retryAfter = retryAfterMs(result.response.headers.get("Retry-After"));
 
     let res: SyncResponse;
     try {
       res = (await result.response.json()) as SyncResponse;
     } catch {
-      // Not our JSON (a proxy error page), or the body was cut off.
-      this.set({ problem: result.outcome === "ok" ? "offline" : "server" });
-      return "retry";
+      // Not our JSON: a proxy's error page (server side), or the body was cut off (network).
+      if (result.outcome === "ok") {
+        this.set({ problem: "offline" });
+        return { kind: "retry", delayMs: retryMs };
+      }
+      this.set({ problem: "server" });
+      return { kind: "retry", delayMs: this.serverBackoff(retryAfter) };
     }
 
     if (!res.ok) {
       if (res.code === "WRONG_DEVICE") {
         this.set({ wrongDevice: true, problem: null });
-        return "halt";
+        return { kind: "halt" };
       }
-      this.set({ problem: res.code === "UNAUTHORIZED" ? "signed_out" : "server" });
-      return "retry";
+      if (res.code === "UNAUTHORIZED") {
+        this.set({ problem: "signed_out" });
+        return { kind: "retry", delayMs: SIGNED_OUT_RETRY_MS };
+      }
+      this.set({ problem: "server" });
+      return { kind: "retry", delayMs: this.serverBackoff(retryAfter) };
     }
 
     // The server read its clock somewhere between send and receive; assume
@@ -214,13 +328,16 @@ export class SyncEngine {
     const offsetMs = serverMs - (sentWall + Date.now()) / 2;
 
     await markConfirmed(this.attemptId, res.confirmedUpTo, res.status, offsetMs);
-    this.retryDelay = RETRY_MIN_MS;
+    this.serverErrors = 0;
+    this.notBefore = 0;
+    const pending = await countPending(this.attemptId);
+    if (pending === 0) this.submitPending = false;
     this.set({
       clock: this.drifted(clock) ? clock : this.state.clock,
       connected: true,
       problem: null,
       confirmedUpTo: res.confirmedUpTo,
-      pending: await countPending(this.attemptId),
+      pending,
       closedStatus: res.status === "in_progress" ? null : res.status,
     });
 
@@ -228,8 +345,8 @@ export class SyncEngine {
     const last = batch[batch.length - 1];
     if (last && res.status === "in_progress" && res.confirmedUpTo < last.seq) {
       this.set({ problem: "server" });
-      return "retry";
+      return { kind: "retry", delayMs: this.serverBackoff(retryAfter) };
     }
-    return "ok";
+    return { kind: "ok" };
   }
 }

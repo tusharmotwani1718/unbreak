@@ -37,7 +37,7 @@ export class NetworkEngine {
 
   private throughput: { bps: number; at: number; rttAtMeasure: number | null } | null = null;
   private smoothedBps = new Ewma(0.3);
-  private server: { lastMs: number; smoothed: Ewma } | null = null;
+  private server: { lastMs: number; fast: Ewma; normal: Ewma; errorsInRow: number } | null = null;
   private netInfo: NetInfo | null = null;
   private netInfoDowngradeAt: number | null = null;
   private browserOnline = true;
@@ -102,12 +102,29 @@ export class NetworkEngine {
 
   /** An app request finished. Returns true when the worker should ping right away to confirm. */
   addRequest(r: { ok: boolean; failure: FailureKind | null; serverMs: number | null }): boolean {
-    if (r.serverMs !== null) {
-      this.server ??= { lastMs: r.serverMs, smoothed: new Ewma(0.3) };
+    if (r.serverMs !== null || r.failure === "server") {
+      this.server ??= { lastMs: r.serverMs ?? 0, fast: new Ewma(0.3), normal: new Ewma(SMOOTHING.slowAlpha), errorsInRow: 0 };
+      this.server.errorsInRow = r.failure === "server" ? this.server.errorsInRow + 1 : 0;
+    }
+    if (this.server && r.serverMs !== null) {
+      // Like the RTT baseline: "normal" doesn't learn while the server is
+      // struggling, nor from a reply that is itself far slower than normal.
+      const normal = this.server.normal.value;
+      const outlier = normal !== null && r.serverMs > THRESHOLDS.serverSlow.factor * normal;
+      const learn = !this.serverSlow() && !outlier;
       this.server.lastMs = r.serverMs;
-      this.server.smoothed.add(r.serverMs);
+      this.server.fast.add(r.serverMs);
+      if (learn) this.server.normal.add(r.serverMs);
     }
     return r.failure === "network" || r.failure === "timeout";
+  }
+
+  private serverSlow(): boolean {
+    if (!this.server) return false;
+    if (this.server.errorsInRow >= THRESHOLDS.serverErrorsSlow) return true;
+    const fast = this.server.fast.value, normal = this.server.normal.value;
+    if (fast === null || normal === null) return false;
+    return fast > Math.max(THRESHOLDS.serverSlow.minMs, THRESHOLDS.serverSlow.factor * normal);
   }
 
   // ---- scheduling --------------------------------------------------------------
@@ -273,8 +290,10 @@ export class NetworkEngine {
       server: this.server
         ? {
             lastMs: this.server.lastMs,
-            smoothedMs: this.server.smoothed.value ?? this.server.lastMs,
-            slow: (this.server.smoothed.value ?? 0) > t.serverSlowMs,
+            smoothedMs: this.server.fast.value ?? this.server.lastMs,
+            normalMs: this.server.normal.value ?? this.server.lastMs,
+            errorsInRow: this.server.errorsInRow,
+            slow: this.serverSlow(),
           }
         : null,
       netInfo: this.netInfo,

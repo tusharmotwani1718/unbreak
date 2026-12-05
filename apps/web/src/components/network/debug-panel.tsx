@@ -1,6 +1,8 @@
 "use client";
 
 import { X } from "lucide-react";
+import { useNow } from "@/hooks/use-now";
+import type { SyncState } from "@/lib/local/sync";
 import { PREDICTION, WINDOWS } from "@/lib/network/config";
 import type { NetworkSnapshot, SignalName } from "@/lib/network/types";
 import { Button } from "@/components/ui/button";
@@ -23,7 +25,15 @@ const SIGNAL_LABELS: Record<SignalName, string> = {
   netInfo: "Browser hint",
 };
 
-export function DebugPanel({ snapshot, onClose }: { snapshot: NetworkSnapshot | null; onClose: () => void }) {
+export function DebugPanel({
+  snapshot,
+  sync,
+  onClose,
+}: {
+  snapshot: NetworkSnapshot | null;
+  sync?: SyncState;
+  onClose: () => void;
+}) {
   return (
     <aside
       aria-label="Network debug panel"
@@ -35,12 +45,16 @@ export function DebugPanel({ snapshot, onClose }: { snapshot: NetworkSnapshot | 
           <X />
         </Button>
       </div>
-      {snapshot ? <Body s={snapshot} /> : <p className="p-4 text-sm text-muted-foreground">Waiting for the first ping…</p>}
+      {snapshot ? (
+        <Body s={snapshot} sync={sync} />
+      ) : (
+        <p className="p-4 text-sm text-muted-foreground">Waiting for the first ping…</p>
+      )}
     </aside>
   );
 }
 
-function Body({ s }: { s: NetworkSnapshot }) {
+function Body({ s, sync }: { s: NetworkSnapshot; sync?: SyncState }) {
   // "Now" = the latest reading, so rendering stays pure (no Date.now()).
   const now = s.history.at(-1)?.at ?? s.modeSince;
   return (
@@ -60,6 +74,8 @@ function Body({ s }: { s: NetworkSnapshot }) {
           {s.browserOnline ? "online" : "offline"}
         </p>
       </section>
+
+      {sync && <SyncSection sync={sync} />}
 
       <section className="flex flex-col gap-1">
         <Heading>RTT, last {WINDOWS.historyMs / 1000}s</Heading>
@@ -91,7 +107,11 @@ function Body({ s }: { s: NetworkSnapshot }) {
           />
           <Row
             k="Server time"
-            v={s.server ? `${ms(s.server.lastMs)} (avg ${ms(s.server.smoothedMs)})${s.server.slow ? " · slow" : ""}` : "–"}
+            v={
+              s.server
+                ? `${ms(s.server.lastMs)} (avg ${ms(s.server.smoothedMs)}, normal ${ms(s.server.normalMs)})${s.server.errorsInRow ? ` · ${s.server.errorsInRow} 5xx in a row` : ""}${s.server.slow ? " · SLOW" : ""}`
+                : "–"
+            }
           />
           <Row
             k="Browser hint"
@@ -130,6 +150,40 @@ function Body({ s }: { s: NetworkSnapshot }) {
         </ol>
       </section>
     </div>
+  );
+}
+
+/** How the outbox is behaving in this mode (step 6). */
+function SyncSection({ sync }: { sync: SyncState }) {
+  const now = useNow(1000);
+  const b = sync.lastBatch;
+  const next =
+    sync.plan.paused
+      ? "paused (offline)"
+      : sync.syncing
+        ? "sending now"
+        : sync.nextSendAt === null
+          ? "nothing to send"
+          : `in ${Math.max(0, Math.ceil((sync.nextSendAt - now) / 1000))}s`;
+  return (
+    <section>
+      <Heading>Sync</Heading>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <Row k="Policy" v={sync.plan.label} />
+        <Row k="Queue" v={`${sync.pending} pending · batches up to ${sync.plan.batchSize} · gzip ${sync.plan.compress ? "on" : "off"}`} />
+        <Row k="Next send" v={next} />
+        <Row k="Requests" v={`${sync.requests} sent · confirmed up to #${sync.confirmedUpTo}`} />
+        <Row
+          k="Last batch"
+          v={
+            b
+              ? `${b.events} events, ${b.bytes} B${b.sentBytes < b.bytes ? ` → ${b.sentBytes} B gzip (−${Math.round((1 - b.sentBytes / b.bytes) * 100)}%)` : ""}, ${ms(b.ms)}, ${secs(now - b.at)} ago`
+              : "–"
+          }
+        />
+        {sync.problem && <Row k="Problem" v={sync.problem} />}
+      </dl>
+    </section>
   );
 }
 
@@ -260,7 +314,7 @@ function Legend() {
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
       {item(<span className="size-2 rounded-full bg-foreground" />, "ping")}
-      {item(<span className="size-2 rounded-full border border-muted-foreground" />, "setup (ignored)")}
+      {item(<span className="size-2 rounded-full border border-muted-foreground" />, "incl. setup (ignored)")}
       {item(<span className="size-2 rounded-full bg-orange-500" />, "during download (ignored)")}
       {item(<span className="text-red-500">×</span>, "failed")}
       {item(<span className="h-0.5 w-3 bg-sky-500" />, "fast avg")}

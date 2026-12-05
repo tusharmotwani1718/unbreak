@@ -42,6 +42,11 @@ export function ServiceWorker() {
   return null;
 }
 
+/** Tell the service worker the current network mode (it decides how pages load). */
+export function reportNetworkMode(mode: string) {
+  navigator.serviceWorker?.controller?.postMessage({ type: "MODE", mode });
+}
+
 /** Forget saved pages (on sign-out, so the next person on this browser can't open them offline). */
 export function clearSavedPages() {
   navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_PAGES" });
