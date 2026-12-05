@@ -7,30 +7,10 @@ export type Json =
   | Json[]
 
 export type Database = {
-  graphql_public: {
-    Tables: {
-      [_ in never]: never
-    }
-    Views: {
-      [_ in never]: never
-    }
-    Functions: {
-      graphql: {
-        Args: {
-          extensions?: Json
-          operationName?: string
-          query?: string
-          variables?: Json
-        }
-        Returns: Json
-      }
-    }
-    Enums: {
-      [_ in never]: never
-    }
-    CompositeTypes: {
-      [_ in never]: never
-    }
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "17.1"
   }
   public: {
     Tables: {
@@ -42,6 +22,7 @@ export type Database = {
           seq: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           attempt_id: string
           question_id: string
@@ -78,16 +59,19 @@ export type Database = {
           created_at: string
           deadline_at: string
           exam_id: string
+          furthest_section: number
           id: string
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
           student_id: string
           submitted_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           deadline_at: string
           exam_id: string
+          furthest_section?: number
           id?: string
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
@@ -98,6 +82,7 @@ export type Database = {
           created_at?: string
           deadline_at?: string
           exam_id?: string
+          furthest_section?: number
           id?: string
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
@@ -131,6 +116,7 @@ export type Database = {
           published: boolean
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -166,6 +152,7 @@ export type Database = {
           id: string
           role: Database["public"]["Enums"]["user_role"]
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           full_name?: string
@@ -184,15 +171,16 @@ export type Database = {
         Row: {
           created_at: string
           id: string
-          options: Json
+          options: NonNullable<Json>
           position: number
           prompt: string
           section_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
-          options: Json
+          options: NonNullable<Json>
           position: number
           prompt: string
           section_id: string
@@ -200,7 +188,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
-          options?: Json
+          options?: NonNullable<Json>
           position?: number
           prompt?: string
           section_id?: string
@@ -223,6 +211,7 @@ export type Database = {
           position: number
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           exam_id: string
@@ -252,7 +241,97 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      attempt_grace_seconds: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      compact_positions: { Args: { p_exam_id: string }; Returns: undefined }
+      expire_due_attempts: {
+        Args: { p_student_id: string }
+        Returns: undefined
+      }
+      lock_open_attempt: {
+        Args: { p_attempt_id: string; p_student_id: string }
+        Returns: {
+          created_at: string
+          deadline_at: string
+          exam_id: string
+          furthest_section: number
+          id: string
+          started_at: string
+          status: Database["public"]["Enums"]["attempt_status"]
+          student_id: string
+          submitted_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "attempts"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      move_question: {
+        Args: { p_direction: number; p_question_id: string }
+        Returns: undefined
+      }
+      move_section: {
+        Args: { p_direction: number; p_section_id: string }
+        Returns: undefined
+      }
+      reach_section: {
+        Args: { p_attempt_id: string; p_position: number; p_student_id: string }
+        Returns: number
+      }
+      save_answer: {
+        Args: {
+          p_attempt_id: string
+          p_option_id: string
+          p_question_id: string
+          p_student_id: string
+        }
+        Returns: undefined
+      }
+      server_now: { Args: Record<PropertyKey, never>; Returns: string }
+      start_attempt: {
+        Args: { p_exam_id: string; p_student_id: string }
+        Returns: {
+          created_at: string
+          deadline_at: string
+          exam_id: string
+          furthest_section: number
+          id: string
+          started_at: string
+          status: Database["public"]["Enums"]["attempt_status"]
+          student_id: string
+          submitted_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "attempts"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      submit_attempt: {
+        Args: { p_attempt_id: string; p_student_id: string }
+        Returns: {
+          created_at: string
+          deadline_at: string
+          exam_id: string
+          furthest_section: number
+          id: string
+          started_at: string
+          status: Database["public"]["Enums"]["attempt_status"]
+          student_id: string
+          submitted_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "attempts"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
     }
     Enums: {
       attempt_status: "in_progress" | "submitted" | "expired"
@@ -272,12 +351,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -301,11 +380,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -326,11 +405,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -351,11 +430,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -368,11 +447,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -382,9 +461,6 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
-  graphql_public: {
-    Enums: {},
-  },
   public: {
     Enums: {
       attempt_status: ["in_progress", "submitted", "expired"],
@@ -392,4 +468,3 @@ export const Constants = {
     },
   },
 } as const
-

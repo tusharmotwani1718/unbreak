@@ -8,3 +8,5 @@ export type AttemptStatus = Enums<"attempt_status">;
 
 /** One choice of a single-choice MCQ, as stored in questions.options. */
 export type QuestionOption = { id: string; text: string };
+
+export type { ExamQuestion, ExamSection, AttemptView } from "./exam";
