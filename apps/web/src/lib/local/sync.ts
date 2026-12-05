@@ -7,6 +7,7 @@ import {
 } from "@unbreak/shared";
 import { countPending, markConfirmed, pendingEvents } from "./attempt-store";
 import type { LocalEvent } from "./db";
+import { trackedFetch } from "@/lib/network/tracked-fetch";
 
 // The outbox sender. One request at a time: take the oldest pending events
 // (up to MAX_SYNC_BATCH), POST them, mark everything up to the server's
@@ -172,27 +173,27 @@ export class SyncEngine {
       ? `${this.attemptId}:${batch[0].seq}-${batch[batch.length - 1].seq}`
       : `${this.attemptId}:hello`;
 
-    let res: SyncResponse;
     const sentPerf = performance.now();
     const sentWall = Date.now();
-    try {
-      const http = await fetch("/api/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-        body: JSON.stringify(body),
-        cache: "no-store",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      try {
-        res = (await http.json()) as SyncResponse;
-      } catch {
-        // Not our JSON: a proxy error page, or the body was cut off.
-        this.set({ problem: "server" });
-        return "retry";
-      }
-    } catch {
+    const result = await trackedFetch("/api/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      timeoutMs: REQUEST_TIMEOUT_MS,
+    });
+    if (!result.response) {
       // No response at all: offline, or the request timed out.
       this.set({ problem: "offline" });
+      return "retry";
+    }
+
+    let res: SyncResponse;
+    try {
+      res = (await result.response.json()) as SyncResponse;
+    } catch {
+      // Not our JSON (a proxy error page), or the body was cut off.
+      this.set({ problem: result.outcome === "ok" ? "offline" : "server" });
       return "retry";
     }
 

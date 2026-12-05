@@ -51,14 +51,21 @@ const DB_CODES: Partial<Record<string, SyncErrorCode>> = {
   INVALID_OPTION: "INVALID_EVENT",
 };
 
-function reply(res: SyncResponse) {
+// Server-Timing tells the browser how long we spent on the request, so the
+// client can split a slow reply into "slow server" vs "slow network".
+function reply(res: SyncResponse, startedAt: number) {
   const status = res.ok ? 200 : HTTP_STATUS[res.code];
-  return Response.json(res, { status, headers: { "Cache-Control": "no-store" } });
+  const dur = (performance.now() - startedAt).toFixed(1);
+  return Response.json(res, {
+    status,
+    headers: { "Cache-Control": "no-store", "Server-Timing": `app;dur=${dur}` },
+  });
 }
 
-const fail = (code: SyncErrorCode, error: string) => reply({ ok: false, code, error });
-
 export async function POST(request: Request) {
+  const startedAt = performance.now();
+  const fail = (code: SyncErrorCode, error: string) => reply({ ok: false, code, error }, startedAt);
+
   const user = await getCurrentUser();
   if (!user || user.role !== "student") return fail("UNAUTHORIZED", "Sign in again to keep syncing.");
 
@@ -84,5 +91,5 @@ export async function POST(request: Request) {
 
   // sync_events returns jsonb, which the generated types only know as Json.
   const result = data as { confirmedUpTo: number; status: AttemptStatus; serverNow: string };
-  return reply({ ok: true, ...result });
+  return reply({ ok: true, ...result }, startedAt);
 }

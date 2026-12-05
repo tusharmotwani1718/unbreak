@@ -1,13 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   Check,
   ChevronLeft,
   ChevronRight,
-  CloudOff,
   HardDrive,
   Loader2,
   Lock,
@@ -16,10 +15,13 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { AttemptView, ExamQuestion } from "@unbreak/shared";
+import { DebugPanel } from "@/components/network/debug-panel";
+import { NetworkBadge, OfflineBanner } from "@/components/network/network-status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { useNetwork } from "@/hooks/use-network";
 import type { LocalAnswer } from "@/lib/local/db";
 import type { SyncState } from "@/lib/local/sync";
 import { cn } from "@/lib/utils";
@@ -37,6 +39,20 @@ export function ExamRunner({ view }: { view: AttemptView }) {
   const { sync, sealed, sections, answers } = local;
   const [unlocking, setUnlocking] = useState(false);
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
+  const network = useNetwork();
+  const searchParams = useSearchParams();
+  const [debugOpen, setDebugOpen] = useState(() => searchParams.get("debug") === "1");
+
+  // Shift+D toggles the network debug panel.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.shiftKey && e.key === "D" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        setDebugOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const total = sections.reduce((n, s) => n + s.questionCount, 0);
   const answeredCount = Object.values(answers).filter((a) => a.optionId !== null).length;
@@ -101,6 +117,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <NetworkBadge snapshot={network} />
             <SyncBadge sync={sync} />
             <span
               role="timer"
@@ -143,6 +160,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
             );
           })}
         </nav>
+        <OfflineBanner snapshot={network} />
       </header>
 
       {confirmingSubmit && canAnswer && (
@@ -207,6 +225,8 @@ export function ExamRunner({ view }: { view: AttemptView }) {
           </>
         )}
       </main>
+
+      {debugOpen && <DebugPanel snapshot={network} onClose={() => setDebugOpen(false)} />}
     </div>
   );
 }
@@ -288,14 +308,14 @@ function SaveIndicator({ state }: { state: "device" | "synced" | undefined }) {
   );
 }
 
-/** One line on how the outbox is doing. (Step 5 adds the full network badge.) */
+/** One line on how the outbox is doing (the connection itself has its own badge). */
 function SyncBadge({ sync }: { sync: SyncState }) {
   const waiting = sync.pending > 0 ? plural(sync.pending, "change") : null;
   const { icon, text, cls } =
     sync.problem === "signed_out"
       ? { icon: <AlertCircle />, text: "Signed out: sign in to sync", cls: "text-destructive" }
       : sync.problem === "offline"
-        ? { icon: <CloudOff />, text: waiting ? `Offline · ${waiting} on device` : "Offline", cls: "text-amber-600" }
+        ? { icon: <HardDrive />, text: waiting ? `${waiting} on device` : "Saved on device", cls: "text-muted-foreground" }
         : sync.problem === "server"
           ? { icon: <RefreshCw />, text: "Sync problem, retrying", cls: "text-amber-600" }
           : waiting
