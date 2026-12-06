@@ -27,6 +27,7 @@ import {
   updateExam,
   type ActionResult,
 } from "../../actions";
+import { QuestionImageField } from "./question-image-field";
 import { StartsAtField } from "./starts-at-field";
 
 type Section = ExamTree["sections"][number];
@@ -318,6 +319,7 @@ function QuestionRow({ question, isFirst, isLast }: { question: ExamQuestion; is
             </li>
           ))}
         </ol>
+        <QuestionImageField questionId={question.id} image={question.image} />
       </div>
       <div className="flex shrink-0 gap-1">
         <Button size="icon-sm" variant="ghost" aria-label="Edit question" onClick={() => setEditing(true)}>

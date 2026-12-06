@@ -160,6 +160,51 @@ export type Database = {
           },
         ]
       }
+      media: {
+        Row: {
+          alt: string
+          created_at: string
+          height: number
+          high_bytes: number
+          id: string
+          key: string
+          low_bytes: number
+          question_id: string
+          width: number
+        }
+        ComputedFields: never
+        Insert: {
+          alt?: string
+          created_at?: string
+          height: number
+          high_bytes: number
+          id?: string
+          key: string
+          low_bytes: number
+          question_id: string
+          width: number
+        }
+        Update: {
+          alt?: string
+          created_at?: string
+          height?: number
+          high_bytes?: number
+          id?: string
+          key?: string
+          low_bytes?: number
+          question_id?: string
+          width?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "media_question_id_fkey"
+            columns: ["question_id"]
+            isOneToOne: true
+            referencedRelation: "questions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           created_at: string

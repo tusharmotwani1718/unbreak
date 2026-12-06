@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { AttemptView, ExamQuestion } from "@unbreak/shared";
+import { QuestionImage } from "@/components/exam/question-image";
 import { DebugPanel } from "@/components/network/debug-panel";
 import { reportNetworkMode } from "@/components/service-worker";
 import { NetworkBadge, OfflineBanner } from "@/components/network/network-status";
@@ -208,6 +209,16 @@ export function ExamRunner({ view }: { view: AttemptView }) {
                 confirmedUpTo={sync.confirmedUpTo}
                 disabled={!canAnswer}
                 onChoose={(optionId) => local.choose(q.id, optionId)}
+                image={
+                  q.image && (
+                    <QuestionImage
+                      image={q.image}
+                      have={local.mediaOnDevice(q.image.id)}
+                      offline={network?.mode === "offline"}
+                      onVisible={local.focusMedia}
+                    />
+                  )
+                }
               />
             ))}
 
@@ -236,6 +247,7 @@ export function ExamRunner({ view }: { view: AttemptView }) {
           snapshot={network}
           sync={sync}
           prefetch={{ ...local.prefetch, last: local.lastPrefetch }}
+          media={{ state: local.media, sectionHd: local.sectionHd }}
           onClose={() => setDebugOpen(false)}
         />}
     </div>
@@ -250,12 +262,14 @@ function QuestionCard({
   confirmedUpTo,
   disabled,
   onChoose,
+  image,
 }: {
   question: ExamQuestion;
   answer: LocalAnswer | undefined;
   confirmedUpTo: number;
   disabled: boolean;
   onChoose: (optionId: string | null) => void;
+  image?: React.ReactNode;
 }) {
   const name = `q-${question.id}`;
   const selected = answer?.optionId ?? null;
@@ -270,6 +284,7 @@ function QuestionCard({
         </p>
         <SaveIndicator state={saved} />
       </div>
+      {image}
       <RadioGroup
         aria-labelledby={`${name}-prompt`}
         value={selected}

@@ -37,6 +37,7 @@ export async function studentSections(tree: ExamTree): Promise<ExamSection[]> {
       title: s.title,
       questionCount: s.questions.length,
       version: await sectionVersion(s.title, s.questions),
+      media: s.media,
     })),
   );
 }
@@ -48,7 +49,11 @@ export type LobbyRefusal = { status: number; code: string; error: string };
  *   Scheduled exam: from the lobby's opening until the exam ends.
  *   On-demand exam: while the student has an attempt in progress.
  */
-export async function lobbyAccess(db: Db, tree: ExamTree, studentId: string): Promise<LobbyRefusal | null> {
+export async function lobbyAccess(
+  db: Db,
+  tree: Pick<ExamTree, "id" | "published" | "startsAt" | "durationSeconds">,
+  studentId: string,
+): Promise<LobbyRefusal | null> {
   if (!tree.published) return { status: 404, code: "EXAM_NOT_AVAILABLE", error: "This exam isn't available." };
   const window = examWindow(tree);
   if (window.lobbyOpensAt && window.endsAt) {

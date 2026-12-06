@@ -7,6 +7,9 @@ import { openSection } from "@/lib/crypto/section-box";
 import { BoxDownloader, type DownloadState } from "@/lib/lobby/downloader";
 import { requestKey, type KeyReason, type KeyReply } from "@/lib/lobby/keys";
 import { decidePrefetch, paceSec, type PrefetchDecision } from "@/lib/lobby/prefetch";
+import { MediaDownloader, type MediaState } from "@/lib/media/media-downloader";
+import { decideUpgrade } from "@/lib/media/upgrade-policy";
+import { mediaKey } from "@/lib/local/media-store";
 import {
   answerTimes,
   countPending,
@@ -43,9 +46,19 @@ const IDLE_SYNC: SyncState = {
   requests: 0,
 };
 const IDLE_DOWNLOAD: DownloadState = { total: 0, have: 0, ready: [], current: null, paused: null, error: null, serverNow: null };
+const IDLE_MEDIA: MediaState = {
+  lowTotal: 0,
+  lowHave: 0,
+  have: [],
+  current: null,
+  paused: null,
+  error: null,
+  upgrade: { sectionId: null, allowed: false, maxBytes: 0, reason: "not started" },
+};
 const noSubscribe = () => () => {};
 const idle = () => IDLE_SYNC;
 const idleDownload = () => IDLE_DOWNLOAD;
+const idleMedia = () => IDLE_MEDIA;
 
 export type OpenResult = { ok: true } | { ok: false; reason: "offline" | "closed" | "error"; message: string };
 
@@ -66,6 +79,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   const [keys, setKeys] = useState<Record<string, LocalKey>>({});
   const [opened, setOpened] = useState<Record<string, ExamQuestion[]>>({});
   const [downloader, setDownloader] = useState<BoxDownloader | null>(null);
+  const [mediaDownloader, setMediaDownloader] = useState<MediaDownloader | null>(null);
   /** When this attempt's answers were given: the student's pace (step 8). */
   const [answeredAt, setAnsweredAt] = useState<number[]>([]);
   const [lastPrefetch, setLastPrefetch] = useState<{ position: number; at: number; reason: string } | null>(null);
@@ -82,6 +96,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     let cancelled = false;
     let started: SyncEngine | null = null;
     let fetching: BoxDownloader | null = null;
+    let fetchingMedia: MediaDownloader | null = null;
 
     (async () => {
       try {
@@ -105,6 +120,15 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
         const existing = await fetching.start();
         if (cancelled) return;
         setDownloader(fetching);
+
+        // Images: low-res once the boxes are here, high-res as upgrades (step 9).
+        fetchingMedia = new MediaDownloader(
+          view.examId,
+          view.sections.flatMap((s) => s.media.map((m) => ({ ...m, sectionId: s.id, position: s.position }))),
+        );
+        await fetchingMedia.start();
+        if (cancelled) return;
+        setMediaDownloader(fetchingMedia);
         setBoxes(Object.fromEntries(existing.map((b) => [b.sectionId, b])));
         setKeys(Object.fromEntries(storedKeys.map((k) => [k.sectionId, k])));
 
@@ -135,6 +159,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
       cancelled = true;
       started?.stop();
       fetching?.stop();
+      fetchingMedia?.stop();
     };
   }, [view]);
 
@@ -311,6 +336,50 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     });
   }, [loaded, sealed, prefetch, furthest, fetchKey]);
 
+  // ---- Step 9: images. Low-res first (the current section's jump the queue), high-res as upgrades ----
+  const media = useSyncExternalStore(
+    mediaDownloader?.subscribe ?? noSubscribe,
+    mediaDownloader?.getState ?? idleMedia,
+    idleMedia,
+  );
+  useEffect(() => {
+    mediaDownloader?.setMode(mode);
+  }, [mediaDownloader, mode]);
+  // Questions before pictures: the general low-res download waits for the section boxes.
+  const boxesPending = download.total === 0 || download.have < download.total;
+  useEffect(() => {
+    mediaDownloader?.setHold(boxesPending);
+  }, [mediaDownloader, boxesPending]);
+
+  const currentSection = view.sections.find((s) => s.position === current);
+  const currentId = currentSection?.id ?? null;
+  useEffect(() => {
+    if (currentId) mediaDownloader?.needSection(currentId);
+  }, [mediaDownloader, currentId]);
+
+  // Upgrade the section on screen, once it's open and reached (the server only sends high-res for reached sections).
+  const upgradeTarget = currentSection && current <= furthest && opened[currentSection.id] ? currentSection.id : null;
+  const upgrade = decideUpgrade({
+    mode,
+    saveData: network?.netInfo?.saveData ?? false,
+    serverSlow,
+    throughput: network?.throughput ?? null,
+  });
+  useEffect(() => {
+    mediaDownloader?.setUpgrade(upgradeTarget, upgrade.allowed, upgrade.maxBytes, upgrade.reason);
+  }, [mediaDownloader, upgradeTarget, upgrade.allowed, upgrade.maxBytes, upgrade.reason]);
+
+  const haveMedia = useMemo(() => new Set(media.have), [media.have]);
+  const mediaOnDevice = useCallback(
+    (mediaId: string) => ({ low: haveMedia.has(mediaKey(mediaId, "low")), high: haveMedia.has(mediaKey(mediaId, "high")) }),
+    [haveMedia],
+  );
+  const focusMedia = useCallback((mediaId: string) => mediaDownloader?.focus(mediaId), [mediaDownloader]);
+  const sectionHd = useMemo(() => {
+    const list = currentSection?.media ?? [];
+    return { have: list.filter((m) => haveMedia.has(mediaKey(m.id, "high"))).length, total: list.length };
+  }, [currentSection, haveMedia]);
+
   /** Move the attempt to this device, then start again from the server's copy. */
   const takeOver = useCallback(async () => {
     const result = await claimAttempt(view.attemptId, clientId());
@@ -346,6 +415,11 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     goToSection,
     prefetch,
     lastPrefetch,
+    /** Images (step 9). */
+    media,
+    sectionHd,
+    mediaOnDevice,
+    focusMedia,
     takeOver,
   };
 }

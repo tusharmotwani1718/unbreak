@@ -8,10 +8,11 @@ import type { FailureKind } from "./types";
 //   timed out (our abort)       too slow or lost              network problem
 //   5xx                         reached the server, struggling server problem, not network
 //   4xx                         our request was wrong         a bug: ignored for prediction
+//   cancelled (caller's signal) we changed our mind           ignored (e.g. a stopped image upgrade)
 //
 // Streaming progress for big downloads comes with the lobby (step 7).
 
-export type FetchOutcome = "ok" | FailureKind | "client";
+export type FetchOutcome = "ok" | FailureKind | "client" | "cancelled";
 
 export type TrackedResponse = {
   /** Null when no response arrived (network error or timeout). */
@@ -37,7 +38,9 @@ export async function trackedFetch(
   const started = performance.now();
   let result: TrackedResponse;
   try {
-    const response = await fetch(url, { ...rest, signal: rest.signal ?? AbortSignal.timeout(timeoutMs) });
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = rest.signal ? AbortSignal.any([rest.signal, timeout]) : timeout;
+    const response = await fetch(url, { ...rest, signal });
     result = {
       response,
       outcome: response.status >= 500 ? "server" : response.status >= 400 ? "client" : "ok",
@@ -46,10 +49,16 @@ export async function trackedFetch(
     };
   } catch (error) {
     const timedOut = error instanceof DOMException && error.name === "TimeoutError";
-    result = { response: null, outcome: timedOut ? "timeout" : "network", totalMs: performance.now() - started, serverMs: null };
+    const cancelled = !timedOut && rest.signal?.aborted === true;
+    result = {
+      response: null,
+      outcome: cancelled ? "cancelled" : timedOut ? "timeout" : "network",
+      totalMs: performance.now() - started,
+      serverMs: null,
+    };
   }
 
-  if (result.outcome !== "client") {
+  if (result.outcome !== "client" && result.outcome !== "cancelled") {
     networkMonitor.report({
       type: "request",
       ok: result.outcome === "ok",

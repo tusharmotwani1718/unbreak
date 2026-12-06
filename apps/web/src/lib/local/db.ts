@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { AttemptStatus } from "@unbreak/shared";
+import type { AttemptStatus, MediaVariant } from "@unbreak/shared";
 import type { SectionBox } from "@/lib/crypto/section-box";
 
 // The device's own copy of the exam (IndexedDB). Every answer is written here
@@ -76,6 +76,20 @@ export type LocalKey = {
   version: string;
 };
 
+/**
+ * One size of one question image, as downloaded: still encrypted (step 9).
+ * Opened in memory with the key from the section box, only to display it.
+ * The same file for every student, so no owner.
+ */
+export type LocalMedia = {
+  mediaId: string;
+  variant: MediaVariant;
+  examId: string;
+  sectionId: string;
+  data: ArrayBuffer;
+  downloadedAt: number;
+};
+
 export interface UnbreakDB extends DBSchema {
   attempts: { key: string; value: LocalAttempt };
   answers: {
@@ -99,12 +113,17 @@ export interface UnbreakDB extends DBSchema {
     key: string; // sectionId
     value: LocalKey;
   };
+  media: {
+    key: [string, MediaVariant]; // [mediaId, variant]
+    value: LocalMedia;
+    indexes: { "by-section": string; "by-exam": string };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<UnbreakDB>> | null = null;
 
 export function localDb(): Promise<IDBPDatabase<UnbreakDB>> {
-  dbPromise ??= openDB<UnbreakDB>("unbreak", 2, {
+  dbPromise ??= openDB<UnbreakDB>("unbreak", 3, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore("attempts", { keyPath: "attemptId" });
@@ -122,7 +141,11 @@ export function localDb(): Promise<IDBPDatabase<UnbreakDB>> {
         sections.createIndex("by-exam", "examId");
         db.createObjectStore("keys", { keyPath: "sectionId" });
       }
-      // media: added with step 9.
+      if (oldVersion < 3) {
+        const media = db.createObjectStore("media", { keyPath: ["mediaId", "variant"] });
+        media.createIndex("by-section", "sectionId");
+        media.createIndex("by-exam", "examId");
+      }
     },
   });
   return dbPromise;

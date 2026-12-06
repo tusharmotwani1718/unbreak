@@ -2,6 +2,7 @@
 // Usage: bun run db:seed   (idempotent: safe to run again)
 import { createClient } from "@supabase/supabase-js";
 import type { Database, QuestionOption } from "@unbreak/shared";
+import { seedImages } from "./seed-images";
 
 const url = process.env.SUPABASE_URL;
 const secret = process.env.SUPABASE_SECRET_KEY;
@@ -80,11 +81,11 @@ const SAMPLE_EXAM = {
   ],
 };
 
-async function seedExam(adminId: string) {
+async function seedExam(adminId: string): Promise<string> {
   const { data: existing } = await db.from("exams").select("id").eq("title", SAMPLE_EXAM.title).maybeSingle();
   if (existing) {
     console.log(`Exam already present: ${SAMPLE_EXAM.title}`);
-    return;
+    return existing.id;
   }
 
   const { data: exam, error } = await db
@@ -119,6 +120,7 @@ async function seedExam(adminId: string) {
     if (qErr) throw qErr;
   }
   console.log(`Created exam: ${SAMPLE_EXAM.title}`);
+  return exam.id;
 }
 
 const ids: Record<string, string> = {};
@@ -126,4 +128,4 @@ for (const u of USERS) {
   ids[u.role] = await ensureUser(u);
   console.log(`User ready: ${u.email} / ${PASSWORD} (${u.role})`);
 }
-await seedExam(ids.admin);
+await seedImages(db, await seedExam(ids.admin));

@@ -7,6 +7,7 @@ import type { QuestionOption } from "@unbreak/shared";
 import { requireRole } from "@/lib/auth";
 import { dbErrorMessage } from "@/lib/db-errors";
 import { getExamTree } from "@/lib/data/exams";
+import { mediaIdsUnder, removeMediaFiles } from "@/lib/data/media";
 import { createAdminClient } from "@/lib/supabase/server";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
@@ -108,8 +109,11 @@ export async function deleteExam(examId: string): Promise<ActionResult> {
   await requireRole("admin");
   if (!uuid.safeParse(examId).success) return fail("Invalid exam.");
 
-  const { error } = await createAdminClient().from("exams").delete().eq("id", examId);
+  const db = createAdminClient();
+  const images = await mediaIdsUnder(db, { examId });
+  const { error } = await db.from("exams").delete().eq("id", examId);
   if (error) return fail(dbErrorMessage(error));
+  await removeMediaFiles(db, images);
 
   redirect("/admin");
 }
@@ -176,8 +180,10 @@ export async function deleteSection(sectionId: string): Promise<ActionResult> {
   if (!uuid.safeParse(sectionId).success) return fail("Invalid section.");
 
   const db = createAdminClient();
+  const images = await mediaIdsUnder(db, { sectionId });
   const { data, error } = await db.from("sections").delete().eq("id", sectionId).select("exam_id").maybeSingle();
   if (error) return fail(dbErrorMessage(error));
+  await removeMediaFiles(db, images);
   if (data) {
     const { error: compactError } = await db.rpc("compact_positions", { p_exam_id: data.exam_id });
     if (compactError) return fail(dbErrorMessage(compactError));
@@ -259,6 +265,7 @@ export async function deleteQuestion(questionId: string): Promise<ActionResult> 
   if (!uuid.safeParse(questionId).success) return fail("Invalid question.");
 
   const db = createAdminClient();
+  const images = await mediaIdsUnder(db, { questionId });
   const { data, error } = await db
     .from("questions")
     .delete()
@@ -266,6 +273,7 @@ export async function deleteQuestion(questionId: string): Promise<ActionResult> 
     .select("section_id, sections(exam_id)")
     .maybeSingle();
   if (error) return fail(dbErrorMessage(error));
+  await removeMediaFiles(db, images);
   if (data?.sections) {
     const { error: compactError } = await db.rpc("compact_positions", { p_exam_id: data.sections.exam_id });
     if (compactError) return fail(dbErrorMessage(compactError));

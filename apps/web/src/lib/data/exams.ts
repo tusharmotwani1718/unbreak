@@ -1,5 +1,5 @@
 import "server-only";
-import type { ExamQuestion, QuestionOption } from "@unbreak/shared";
+import type { ExamQuestion, QuestionOption, SectionMedia } from "@unbreak/shared";
 import { createAdminClient } from "@/lib/supabase/server";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -22,6 +22,8 @@ export type ExamTree = Omit<ExamSummary, "sectionCount" | "questionCount"> & {
     title: string;
     position: number;
     questions: ExamQuestion[];
+    /** Its images' encrypted file sizes (what devices download), by question order. */
+    media: SectionMedia[];
   }[];
 };
 
@@ -55,7 +57,7 @@ export async function getExamTree(examId: string, db: Db = createAdminClient()):
   const { data, error } = await db
     .from("exams")
     .select(
-      "id, title, description, duration_seconds, published, starts_at, sections(id, title, position, questions(id, position, prompt, options))",
+      "id, title, description, duration_seconds, published, starts_at, sections(id, title, position, questions(id, position, prompt, options, media(id, width, height, alt, key, low_bytes, high_bytes)))",
     )
     .eq("id", examId)
     .maybeSingle();
@@ -69,16 +71,25 @@ export async function getExamTree(examId: string, db: Db = createAdminClient()):
     durationSeconds: data.duration_seconds,
     published: data.published,
     startsAt: data.starts_at,
-    sections: data.sections.sort(byPosition).map((s) => ({
-      id: s.id,
-      title: s.title,
-      position: s.position,
-      questions: s.questions.sort(byPosition).map((q) => ({
-        id: q.id,
-        position: q.position,
-        prompt: q.prompt,
-        options: q.options as QuestionOption[],
-      })),
-    })),
+    sections: data.sections.sort(byPosition).map((s) => {
+      const questions = s.questions.sort(byPosition);
+      return {
+        id: s.id,
+        title: s.title,
+        position: s.position,
+        questions: questions.map((q) => ({
+          id: q.id,
+          position: q.position,
+          prompt: q.prompt,
+          options: q.options as QuestionOption[],
+          ...(q.media && {
+            image: { id: q.media.id, width: q.media.width, height: q.media.height, alt: q.media.alt, key: q.media.key },
+          }),
+        })),
+        media: questions.flatMap((q) =>
+          q.media ? [{ id: q.media.id, lowBytes: q.media.low_bytes, highBytes: q.media.high_bytes }] : [],
+        ),
+      };
+    }),
   };
 }

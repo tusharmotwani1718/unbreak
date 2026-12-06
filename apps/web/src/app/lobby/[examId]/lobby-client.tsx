@@ -11,12 +11,23 @@ import { Progress } from "@/components/ui/progress";
 import { useNetwork } from "@/hooks/use-network";
 import { formatClock, formatDateTime, formatDuration } from "@/lib/format";
 import { BoxDownloader, type DownloadState } from "@/lib/lobby/downloader";
+import { MediaDownloader, type MediaState } from "@/lib/media/media-downloader";
 import { cn } from "@/lib/utils";
 import { startAttempt } from "@/app/student/actions";
 
 const IDLE: DownloadState = { total: 0, have: 0, ready: [], current: null, paused: null, error: null, serverNow: null };
+const IDLE_MEDIA: MediaState = {
+  lowTotal: 0,
+  lowHave: 0,
+  have: [],
+  current: null,
+  paused: null,
+  error: null,
+  upgrade: { sectionId: null, allowed: false, maxBytes: 0, reason: "lobby: low-res only" },
+};
 const noSubscribe = () => () => {};
 const idle = () => IDLE;
+const idleMedia = () => IDLE_MEDIA;
 
 /** Spread the start over a few seconds, so a whole class doesn't hit the server in the same instant. */
 const START_SPREAD_MS = 3_000;
@@ -57,10 +68,28 @@ export function LobbyClient({ exam, window, sections, studentId, serverNow }: Pr
     return () => d.stop();
   }, [exam.id, studentId, sections]);
 
+  // Then every image in low-res (step 9; high-res only comes during the exam).
+  const [mediaDownloader, setMediaDownloader] = useState<MediaDownloader | null>(null);
+  const media = useSyncExternalStore(mediaDownloader?.subscribe ?? noSubscribe, mediaDownloader?.getState ?? idleMedia, idleMedia);
+  useEffect(() => {
+    const d = new MediaDownloader(
+      exam.id,
+      sections.flatMap((s) => s.media.map((m) => ({ ...m, sectionId: s.id, position: s.position }))),
+    );
+    void d.start().then(() => setMediaDownloader(d));
+    return () => d.stop();
+  }, [exam.id, sections]);
+
   const mode = network?.mode ?? null;
   useEffect(() => {
     downloader?.setMode(mode);
-  }, [downloader, mode]);
+    mediaDownloader?.setMode(mode);
+  }, [downloader, mediaDownloader, mode]);
+  // Questions before pictures.
+  const boxesPending = download.total === 0 || download.have < download.total;
+  useEffect(() => {
+    mediaDownloader?.setHold(boxesPending);
+  }, [mediaDownloader, boxesPending]);
 
   // Re-anchor the countdown on each box reply's server clock (this page may be an old cached copy).
   const now = useServerNow(download.serverNow ?? serverNow);
@@ -81,7 +110,8 @@ export function LobbyClient({ exam, window, sections, studentId, serverNow }: Pr
       if (result && !result.ok) toast.error(result.error);
     });
 
-  const allHere = download.total > 0 && download.have === download.total;
+  const imageTotal = sections.reduce((n, s) => n + s.media.length, 0);
+  const allHere = download.total > 0 && download.have === download.total && media.lowHave === imageTotal;
 
   return (
     <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-4 p-4 sm:p-6">
@@ -117,6 +147,17 @@ export function LobbyClient({ exam, window, sections, studentId, serverNow }: Pr
               </span>
             </div>
             <Progress value={download.total ? (download.have / download.total) * 100 : 0} />
+            {imageTotal > 0 && (
+              <>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="font-medium">Images (preview quality)</span>
+                  <span className="text-muted-foreground tabular-nums" data-testid="lobby-media-progress">
+                    {media.lowHave}/{imageTotal} images
+                  </span>
+                </div>
+                <Progress value={(media.lowHave / imageTotal) * 100} />
+              </>
+            )}
             <p className="text-xs text-muted-foreground">
               {download.paused === "offline" ? (
                 <span className="flex items-center gap-1">

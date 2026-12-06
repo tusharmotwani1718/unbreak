@@ -4,12 +4,16 @@ import { X } from "lucide-react";
 import { useNow } from "@/hooks/use-now";
 import type { SyncState } from "@/lib/local/sync";
 import type { PrefetchDecision } from "@/lib/lobby/prefetch";
+import type { MediaState } from "@/lib/media/media-downloader";
 
 /** What the prefetcher decided for the next section (step 8). */
 export type PrefetchInfo = PrefetchDecision & {
   position: number | null;
   last: { position: number; at: number; reason: string } | null;
 };
+
+/** Image downloads and the high-res upgrade (step 9). */
+export type MediaInfo = { state: MediaState; sectionHd: { have: number; total: number } };
 import { PREDICTION, WINDOWS } from "@/lib/network/config";
 import type { NetworkSnapshot, SignalName } from "@/lib/network/types";
 import { Button } from "@/components/ui/button";
@@ -36,11 +40,13 @@ export function DebugPanel({
   snapshot,
   sync,
   prefetch,
+  media,
   onClose,
 }: {
   snapshot: NetworkSnapshot | null;
   sync?: SyncState;
   prefetch?: PrefetchInfo;
+  media?: MediaInfo;
   onClose: () => void;
 }) {
   return (
@@ -55,7 +61,7 @@ export function DebugPanel({
         </Button>
       </div>
       {snapshot ? (
-        <Body s={snapshot} sync={sync} prefetch={prefetch} />
+        <Body s={snapshot} sync={sync} prefetch={prefetch} media={media} />
       ) : (
         <p className="p-4 text-sm text-muted-foreground">Waiting for the first ping…</p>
       )}
@@ -63,7 +69,17 @@ export function DebugPanel({
   );
 }
 
-function Body({ s, sync, prefetch }: { s: NetworkSnapshot; sync?: SyncState; prefetch?: PrefetchInfo }) {
+function Body({
+  s,
+  sync,
+  prefetch,
+  media,
+}: {
+  s: NetworkSnapshot;
+  sync?: SyncState;
+  prefetch?: PrefetchInfo;
+  media?: MediaInfo;
+}) {
   // "Now" = the latest reading, so rendering stays pure (no Date.now()).
   const now = s.history.at(-1)?.at ?? s.modeSince;
   return (
@@ -85,6 +101,7 @@ function Body({ s, sync, prefetch }: { s: NetworkSnapshot; sync?: SyncState; pre
       </section>
 
       {prefetch && <PrefetchSection p={prefetch} />}
+      {media && <MediaSection m={media} />}
       {sync && <SyncSection sync={sync} />}
 
       <section className="flex flex-col gap-1">
@@ -176,6 +193,28 @@ function PrefetchSection({ p }: { p: PrefetchInfo }) {
           k="Last prefetch"
           v={p.last ? `#${p.last.position}, ${secs(Math.max(0, now - p.last.at))} ago (${p.last.reason})` : "–"}
         />
+      </dl>
+    </section>
+  );
+}
+
+/** Images on the device, and whether the current section is being upgraded to high-res (step 9). */
+function MediaSection({ m }: { m: MediaInfo }) {
+  const { state } = m;
+  const activity = state.current
+    ? `downloading ${state.current.variant} ${state.current.id.slice(0, 8)}`
+    : state.paused
+      ? `paused (${state.paused})`
+      : "idle";
+  return (
+    <section>
+      <Heading>Media</Heading>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <Row k="Low-res" v={`${state.lowHave}/${state.lowTotal} on device`} />
+        <Row k="This section HD" v={m.sectionHd.total ? `${m.sectionHd.have}/${m.sectionHd.total}` : "no images"} />
+        <Row k="Upgrade" v={`${state.upgrade.allowed ? "on" : "off"}: ${state.upgrade.reason}`} />
+        <Row k="Now" v={activity} />
+        {state.error && <Row k="Problem" v={state.error} />}
       </dl>
     </section>
   );
