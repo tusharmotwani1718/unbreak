@@ -52,5 +52,5 @@ export async function signUp(_prev: AuthFormState, formData: FormData): Promise<
 export async function signOut() {
   const supabase = await createAuthClient();
   await supabase.auth.signOut();
-  redirect("/login");
+  redirect("/");
 }

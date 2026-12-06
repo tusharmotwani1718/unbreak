@@ -8,7 +8,10 @@ import { cn } from "@/lib/utils";
 
 const pill = "inline-flex h-11 items-center justify-center rounded-full px-6 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
-export function Hero() {
+/** Where a signed-in visitor's own area is ("My Exams" / "Admin Panel"); null when signed out. */
+export type HomeLink = { href: string; label: string } | null;
+
+export function Hero({ home }: { home: HomeLink }) {
   return (
     <section className="relative isolate overflow-hidden">
       <Backdrop />
@@ -18,12 +21,20 @@ export function Hero() {
           Unbreak
         </Link>
         <nav className="flex items-center gap-2">
-          <Link href="/login" className="rounded-full px-4 py-2 text-sm text-foreground/70 transition-colors hover:text-foreground">
-            Log in
-          </Link>
-          <Link href="/signup" className={cn(pill, "h-10 bg-foreground px-5 text-background hover:bg-foreground/85")}>
-            Get started
-          </Link>
+          {home ? (
+            <Link href={home.href} className={cn(pill, "h-10 bg-foreground px-5 text-background hover:bg-foreground/85")}>
+              {home.label}
+            </Link>
+          ) : (
+            <>
+              <Link href="/login" className="rounded-full px-4 py-2 text-sm text-foreground/70 transition-colors hover:text-foreground">
+                Log in
+              </Link>
+              <Link href="/signup" className={cn(pill, "h-10 bg-foreground px-5 text-background hover:bg-foreground/85")}>
+                Get started
+              </Link>
+            </>
+          )}
         </nav>
       </header>
 
@@ -36,12 +47,20 @@ export function Hero() {
           so the experience stays seamless in every network mode.
         </p>
         <div className="motion-safe:animate-in motion-safe:fade-in mt-8 flex flex-wrap justify-center gap-3 duration-700">
-          <Link href="/signup" className={cn(pill, "bg-primary text-primary-foreground shadow-sm hover:bg-primary/85")}>
-            Start an exam
-          </Link>
-          <Link href="/login" className={cn(pill, "border bg-card/80 backdrop-blur hover:bg-muted")}>
-            Sign in
-          </Link>
+          {home ? (
+            <Link href={home.href} className={cn(pill, "bg-primary text-primary-foreground shadow-sm hover:bg-primary/85")}>
+              {home.label === "Admin Panel" ? "Open the admin panel" : "Go to my exams"}
+            </Link>
+          ) : (
+            <>
+              <Link href="/signup" className={cn(pill, "bg-primary text-primary-foreground shadow-sm hover:bg-primary/85")}>
+                Start an exam
+              </Link>
+              <Link href="/login" className={cn(pill, "border bg-card/80 backdrop-blur hover:bg-muted")}>
+                Sign in
+              </Link>
+            </>
+          )}
         </div>
       </div>
 
