@@ -10,6 +10,7 @@ import {
   Clock,
   CloudOff,
   HardDrive,
+  HardDriveDownload,
   Loader2,
   Lock,
   MonitorSmartphone,
@@ -134,7 +135,10 @@ export function ExamRunner({ view }: { view: AttemptView }) {
 
         <nav aria-label="Sections" className="mx-auto flex max-w-4xl gap-1 overflow-x-auto px-4 pb-2">
           {sections.map((s) => {
-            const unlocked = s.position <= local.furthest;
+            // The next section counts as open to click once its key was prefetched (step 8).
+            const prefetched = s.position > local.furthest && Boolean(local.keyed[s.id]);
+            const readyOffline = prefetched && local.download.ready.includes(s.id);
+            const unlocked = s.position <= local.furthest || prefetched;
             return (
               <button
                 key={s.id}
@@ -153,6 +157,9 @@ export function ExamRunner({ view }: { view: AttemptView }) {
               >
                 {!unlocked && <Lock className="size-3" aria-label="Locked" />}
                 {s.position}. {s.title}
+                {readyOffline && (
+                  <HardDriveDownload className="size-3 text-primary" aria-label="Ready offline" data-testid="ready-offline" />
+                )}
               </button>
             );
           })}
@@ -225,7 +232,12 @@ export function ExamRunner({ view }: { view: AttemptView }) {
         )}
       </main>
 
-      {debugOpen && <DebugPanel snapshot={network} sync={sync} onClose={() => setDebugOpen(false)} />}
+      {debugOpen && <DebugPanel
+          snapshot={network}
+          sync={sync}
+          prefetch={{ ...local.prefetch, last: local.lastPrefetch }}
+          onClose={() => setDebugOpen(false)}
+        />}
     </div>
   );
 }

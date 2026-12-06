@@ -3,6 +3,13 @@
 import { X } from "lucide-react";
 import { useNow } from "@/hooks/use-now";
 import type { SyncState } from "@/lib/local/sync";
+import type { PrefetchDecision } from "@/lib/lobby/prefetch";
+
+/** What the prefetcher decided for the next section (step 8). */
+export type PrefetchInfo = PrefetchDecision & {
+  position: number | null;
+  last: { position: number; at: number; reason: string } | null;
+};
 import { PREDICTION, WINDOWS } from "@/lib/network/config";
 import type { NetworkSnapshot, SignalName } from "@/lib/network/types";
 import { Button } from "@/components/ui/button";
@@ -28,10 +35,12 @@ const SIGNAL_LABELS: Record<SignalName, string> = {
 export function DebugPanel({
   snapshot,
   sync,
+  prefetch,
   onClose,
 }: {
   snapshot: NetworkSnapshot | null;
   sync?: SyncState;
+  prefetch?: PrefetchInfo;
   onClose: () => void;
 }) {
   return (
@@ -46,7 +55,7 @@ export function DebugPanel({
         </Button>
       </div>
       {snapshot ? (
-        <Body s={snapshot} sync={sync} />
+        <Body s={snapshot} sync={sync} prefetch={prefetch} />
       ) : (
         <p className="p-4 text-sm text-muted-foreground">Waiting for the first ping…</p>
       )}
@@ -54,7 +63,7 @@ export function DebugPanel({
   );
 }
 
-function Body({ s, sync }: { s: NetworkSnapshot; sync?: SyncState }) {
+function Body({ s, sync, prefetch }: { s: NetworkSnapshot; sync?: SyncState; prefetch?: PrefetchInfo }) {
   // "Now" = the latest reading, so rendering stays pure (no Date.now()).
   const now = s.history.at(-1)?.at ?? s.modeSince;
   return (
@@ -75,6 +84,7 @@ function Body({ s, sync }: { s: NetworkSnapshot; sync?: SyncState }) {
         </p>
       </section>
 
+      {prefetch && <PrefetchSection p={prefetch} />}
       {sync && <SyncSection sync={sync} />}
 
       <section className="flex flex-col gap-1">
@@ -150,6 +160,24 @@ function Body({ s, sync }: { s: NetworkSnapshot; sync?: SyncState }) {
         </ol>
       </section>
     </div>
+  );
+}
+
+/** Whether the next section's key is fetched ahead of time, and why (step 8). */
+function PrefetchSection({ p }: { p: PrefetchInfo }) {
+  const now = useNow(1000);
+  return (
+    <section>
+      <Heading>Prefetch</Heading>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <Row k="Next section" v={p.position === null ? "none (last section)" : `#${p.position}, ETA ~${Math.round(p.etaSec)}s`} />
+        <Row k="Decision" v={`${p.fetch ? "fetch key" : "wait"}: ${p.reason}`} />
+        <Row
+          k="Last prefetch"
+          v={p.last ? `#${p.last.position}, ${secs(Math.max(0, now - p.last.at))} ago (${p.last.reason})` : "–"}
+        />
+      </dl>
+    </section>
   );
 }
 

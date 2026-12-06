@@ -53,6 +53,7 @@ export type LocalEvent = {
   createdAt: number;
 } & (
   | { type: "answer"; questionId: string; optionId: string | null }
+  | { type: "open_section"; position: number; openedAt: string }
   | { type: "submit"; hash: string }
 );
 

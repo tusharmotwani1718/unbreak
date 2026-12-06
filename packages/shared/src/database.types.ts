@@ -218,6 +218,42 @@ export type Database = {
           },
         ]
       }
+      section_log: {
+        Row: {
+          at: string
+          attempt_id: string
+          device_at: string | null
+          id: number
+          kind: string
+          position: number
+        }
+        ComputedFields: never
+        Insert: {
+          at?: string
+          attempt_id: string
+          device_at?: string | null
+          id?: never
+          kind: string
+          position: number
+        }
+        Update: {
+          at?: string
+          attempt_id?: string
+          device_at?: string | null
+          id?: never
+          kind?: string
+          position?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "section_log_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "attempts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sections: {
         Row: {
           created_at: string
@@ -307,8 +343,13 @@ export type Database = {
         Args: { p_direction: number; p_section_id: string }
         Returns: undefined
       }
-      reach_section: {
-        Args: { p_attempt_id: string; p_position: number; p_student_id: string }
+      release_key: {
+        Args: {
+          p_attempt_id: string
+          p_position: number
+          p_reason: string
+          p_student_id: string
+        }
         Returns: number
       }
       server_now: { Args: Record<PropertyKey, never>; Returns: string }

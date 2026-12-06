@@ -149,6 +149,48 @@ export async function recordAnswer(
 }
 
 /**
+ * The student opened a section whose key was prefetched: record it in the
+ * outbox (works offline) and move furthest/current on this device. The
+ * server moves its furthest_section when the event syncs.
+ */
+export async function recordOpenSection(attemptId: string, position: number): Promise<void> {
+  const db = await localDb();
+  const tx = db.transaction(["attempts", "events"], "readwrite");
+  const attempt = await tx.objectStore("attempts").get(attemptId);
+  if (!attempt) throw new Error("This attempt isn't on this device.");
+  if (attempt.sealed) {
+    tx.abort();
+    throw new SealedError();
+  }
+  const seq = attempt.lastSeq + 1;
+  await Promise.all([
+    tx.objectStore("events").add({
+      attemptId,
+      seq,
+      status: "pending",
+      createdAt: Date.now(),
+      type: "open_section",
+      position,
+      openedAt: new Date().toISOString(),
+    }),
+    tx.objectStore("attempts").put({
+      ...attempt,
+      lastSeq: seq,
+      furthestSection: Math.max(attempt.furthestSection, position),
+      currentSection: position,
+    }),
+    tx.done,
+  ]);
+}
+
+/** When this attempt's answers were given (device clock), oldest first: the student's pace. */
+export async function answerTimes(attemptId: string): Promise<number[]> {
+  const db = await localDb();
+  const events = await db.getAll("events", IDBKeyRange.bound([attemptId, 0], [attemptId, Infinity]));
+  return events.filter((e) => e.type === "answer").map((e) => e.createdAt);
+}
+
+/**
  * Seal the attempt: add the submit event, carrying the hash of the answer
  * sheet as it stands. After this, recordAnswer refuses. Safe to call twice.
  */

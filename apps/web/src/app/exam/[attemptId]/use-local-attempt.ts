@@ -5,8 +5,10 @@ import { toast } from "sonner";
 import type { AttemptView, ExamQuestion, ExamSection } from "@unbreak/shared";
 import { openSection } from "@/lib/crypto/section-box";
 import { BoxDownloader, type DownloadState } from "@/lib/lobby/downloader";
-import { requestKey, type KeyReply } from "@/lib/lobby/keys";
+import { requestKey, type KeyReason, type KeyReply } from "@/lib/lobby/keys";
+import { decidePrefetch, paceSec, type PrefetchDecision } from "@/lib/lobby/prefetch";
 import {
+  answerTimes,
   countPending,
   openAttempt,
   recordAnswer,
@@ -14,6 +16,7 @@ import {
   resetAttempt,
   SealedError,
   setCurrentSection,
+  recordOpenSection,
   setFurthestSection,
 } from "@/lib/local/attempt-store";
 import { getKeys, putKey } from "@/lib/local/box-store";
@@ -63,6 +66,9 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   const [keys, setKeys] = useState<Record<string, LocalKey>>({});
   const [opened, setOpened] = useState<Record<string, ExamQuestion[]>>({});
   const [downloader, setDownloader] = useState<BoxDownloader | null>(null);
+  /** When this attempt's answers were given: the student's pace (step 8). */
+  const [answeredAt, setAnsweredAt] = useState<number[]>([]);
+  const [lastPrefetch, setLastPrefetch] = useState<{ position: number; at: number; reason: string } | null>(null);
   const [furthest, setFurthest] = useState(view.furthestSection);
   const [current, setCurrent] = useState(view.furthestSection);
   const [sealed, setSealed] = useState(false);
@@ -102,6 +108,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
         setBoxes(Object.fromEntries(existing.map((b) => [b.sectionId, b])));
         setKeys(Object.fromEntries(storedKeys.map((k) => [k.sectionId, k])));
 
+        setAnsweredAt(await answerTimes(view.attemptId));
         setAnswers(Object.fromEntries(opened.answers.map((a) => [a.questionId, a])));
         setFurthest(opened.attempt.furthestSection);
         setCurrent(opened.attempt.currentSection);
@@ -169,10 +176,10 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     };
   }, [view.sections, boxes, keys, opened, downloader]);
 
-  /** Ask the server for a section's key (= open it) and keep it on the device. */
+  /** Ask the server for a section's key (to open it now, or ahead of time) and keep it on the device. */
   const fetchKey = useCallback(
-    async (position: number): Promise<KeyReply> => {
-      const reply = await requestKey(view.attemptId, position);
+    async (position: number, reason: KeyReason): Promise<KeyReply> => {
+      const reply = await requestKey(view.attemptId, position, reason);
       if (!reply.ok) return reply;
       const key: LocalKey = { sectionId: reply.sectionId, ownerId: view.studentId, key: reply.key, version: reply.version };
       await putKey(key);
@@ -194,7 +201,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     for (const s of view.sections) {
       if (s.position > furthest || keys[s.id] || asking.current.has(s.position)) continue;
       asking.current.add(s.position);
-      void fetchKey(s.position).then((reply) => {
+      void fetchKey(s.position, "open").then((reply) => {
         if (!reply.ok) asking.current.delete(s.position); // try again on the next change
       });
     }
@@ -211,6 +218,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
       try {
         const answer = await recordAnswer(view.attemptId, questionId, optionId);
         setAnswers((prev) => ({ ...prev, [questionId]: answer }));
+        setAnsweredAt((prev) => [...prev, Date.now()]);
         engine?.changed("answer");
       } catch (error) {
         if (error instanceof SealedError) {
@@ -243,8 +251,19 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     async (position: number): Promise<OpenResult> => {
       const section = view.sections.find((s) => s.position === position);
       if (!section) return { ok: false, reason: "error", message: "That section doesn't exist." };
-      if (!keys[section.id]) {
-        const reply = await fetchKey(position);
+      if (keys[section.id] && position > furthest) {
+        // Opening a section whose key was prefetched: no server needed. The
+        // outbox tells the server later (it moves furthest_section then).
+        try {
+          await recordOpenSection(view.attemptId, position);
+        } catch (error) {
+          if (error instanceof SealedError) return { ok: false, reason: "closed", message: "This attempt is sealed." };
+          throw error;
+        }
+        engine?.changed("answer");
+        setFurthest(position);
+      } else if (!keys[section.id]) {
+        const reply = await fetchKey(position, "open");
         if (!reply.ok) {
           if (reply.code === "NETWORK") {
             return { ok: false, reason: "offline", message: "You're offline. The next section opens once you're back online." };
@@ -256,8 +275,41 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
       showSection(position);
       return { ok: true };
     },
-    [view.sections, keys, fetchKey, showSection],
+    [view.sections, view.attemptId, keys, furthest, engine, fetchKey, showSection],
   );
+
+  // ---- Step 8: fetch the next section's key ahead of time when it's worth it ----
+  const timeUntilBadSec = network?.timeUntilBadSec ?? null;
+  const prefetch: (PrefetchDecision & { position: number | null }) = useMemo(() => {
+    const here = view.sections.find((s) => s.position === current);
+    const next = view.sections.find((s) => s.position === current + 1);
+    const questions = here ? opened[here.id] : undefined;
+    const answered = questions ? questions.filter((q) => answers[q.id]?.optionId).length : 0;
+    const decision = decidePrefetch({
+      mode,
+      hasNext: Boolean(next),
+      haveNextKey: next ? Boolean(keys[next.id]) : false,
+      total: here?.questionCount ?? 0,
+      answered,
+      paceSec: paceSec(answeredAt),
+      timeUntilBadSec,
+    });
+    return { ...decision, position: next?.position ?? null };
+  }, [view.sections, current, opened, answers, keys, mode, answeredAt, timeUntilBadSec]);
+
+  const prefetching = useRef(new Set<number>());
+  useEffect(() => {
+    if (!loaded || sealed || !prefetch.fetch || prefetch.position === null) return;
+    // Only one past the furthest reached: the server would refuse more anyway.
+    if (prefetch.position > furthest + 1 || prefetching.current.has(prefetch.position)) return;
+    const position = prefetch.position;
+    const reason = prefetch.reason;
+    prefetching.current.add(position);
+    void fetchKey(position, "prefetch").then((reply) => {
+      if (reply.ok) setLastPrefetch({ position, at: Date.now(), reason });
+      else prefetching.current.delete(position); // try again on the next change
+    });
+  }, [loaded, sealed, prefetch, furthest, fetchKey]);
 
   /** Move the attempt to this device, then start again from the server's copy. */
   const takeOver = useCallback(async () => {
@@ -292,6 +344,8 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     submit,
     showSection,
     goToSection,
+    prefetch,
+    lastPrefetch,
     takeOver,
   };
 }

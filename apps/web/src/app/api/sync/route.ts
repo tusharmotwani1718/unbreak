@@ -21,6 +21,12 @@ const event = z.discriminatedUnion("type", [
   }),
   z.object({
     seq: z.int().positive(),
+    type: z.literal("open_section"),
+    position: z.int().positive(),
+    openedAt: z.iso.datetime(),
+  }),
+  z.object({
+    seq: z.int().positive(),
     type: z.literal("submit"),
     hash: z.string().regex(/^[0-9a-f]{64}$/),
   }),

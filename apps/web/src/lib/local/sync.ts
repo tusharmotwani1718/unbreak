@@ -54,9 +54,14 @@ const SIGNED_OUT_RETRY_MS = 30_000;
 type Outcome = { kind: "ok" } | { kind: "retry"; delayMs: number } | { kind: "halt" };
 
 function toWire(e: LocalEvent): SyncEvent {
-  return e.type === "answer"
-    ? { seq: e.seq, type: "answer", questionId: e.questionId, optionId: e.optionId }
-    : { seq: e.seq, type: "submit", hash: e.hash };
+  switch (e.type) {
+    case "answer":
+      return { seq: e.seq, type: "answer", questionId: e.questionId, optionId: e.optionId };
+    case "open_section":
+      return { seq: e.seq, type: "open_section", position: e.position, openedAt: e.openedAt };
+    case "submit":
+      return { seq: e.seq, type: "submit", hash: e.hash };
+  }
 }
 
 /** Run fn while holding a lock shared by every tab of this browser. */
