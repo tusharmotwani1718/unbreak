@@ -68,16 +68,15 @@ async function lab(body?: object) {
 // ---- the student ----------------------------------------------------------------------
 const BOT = `(() => {
   const isChecked = (i) => i.getAttribute('aria-checked') === 'true' || i.hasAttribute('data-checked');
-  const groups = [...document.querySelectorAll('main section')].filter((g) => g.querySelector('[data-slot=radio-group-item]'));
-  const open = groups.find((g) => ![...g.querySelectorAll('[data-slot=radio-group-item]')].some(isChecked));
   const pick = (items) => items[Math.floor(Math.random() * items.length)];
-  if (open) { pick([...open.querySelectorAll('[data-slot=radio-group-item]')]).click(); return 'answer'; }
-  const next = [...document.querySelectorAll('main button')].find((b) => b.innerText.includes('Next section') && !b.disabled);
+  const question = document.querySelector('main section[data-question]');
+  const items = question ? [...question.querySelectorAll('[data-slot=radio-group-item]')] : [];
+  if (items.length && !items.some(isChecked)) { pick(items).click(); return 'answer'; }
+  // Answered (or the section is still loading): usually move on, sometimes change the answer.
+  const next = [...document.querySelectorAll('main button')].find((b) => /^(Next|Next section)$/.test(b.innerText.trim()) && !b.disabled);
   if (next && Math.random() < 0.7) { next.click(); return 'next'; }
-  if (groups.length) {
-    const items = [...pick(groups).querySelectorAll('[data-slot=radio-group-item]')].filter((i) => !isChecked(i));
-    if (items.length) { pick(items).click(); return 'revise'; }
-  }
+  const others = items.filter((i) => !isChecked(i));
+  if (others.length) { pick(others).click(); return 'revise'; }
   return 'idle';
 })()`;
 

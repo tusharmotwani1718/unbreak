@@ -4,15 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
+  Bookmark,
+  BookmarkCheck,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   CloudOff,
+  Eraser,
   HardDrive,
-  HardDriveDownload,
   Loader2,
-  Lock,
   MonitorSmartphone,
   RefreshCw,
 } from "lucide-react";
@@ -33,11 +34,15 @@ import type { LocalAnswer } from "@/lib/local/db";
 import type { SyncState } from "@/lib/local/sync";
 import { cn } from "@/lib/utils";
 import { formatClock, plural } from "@/lib/format";
+import { Overview, TimerCard, type OverviewCounts } from "./exam-side";
+import { QuestionPalette } from "./question-palette";
 import { useLocalAttempt, type ClockAnchor } from "./use-local-attempt";
 
 /**
- * Step 3: local-first exam runner. Every answer is written to IndexedDB first
- * (instant, works offline) and the sync engine sends it to the server.
+ * The exam, one question at a time: the palette of every question on the
+ * left, the question in the middle, time and an overview on the right.
+ * Every answer is written to IndexedDB first (instant, works offline) and the
+ * sync engine sends it to the server.
  */
 export function ExamRunner({ view }: { view: AttemptView }) {
   const router = useRouter();
@@ -48,6 +53,8 @@ export function ExamRunner({ view }: { view: AttemptView }) {
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
   const searchParams = useSearchParams();
   const [debugOpen, setDebugOpen] = useState(() => searchParams.get("debug") === "1");
+  /** Question on screen within the current section; null = where the device last was (or the first). */
+  const [chosenIndex, setChosenIndex] = useState<number | null>(null);
 
   // Shift+D toggles the network debug panel.
   useEffect(() => {
@@ -63,8 +70,21 @@ export function ExamRunner({ view }: { view: AttemptView }) {
   const total = sections.reduce((n, s) => n + s.questionCount, 0);
   const answeredCount = Object.values(answers).filter((a) => a.optionId !== null).length;
   const section = sections.find((s) => s.position === local.current) ?? sections[0];
+  const questions = section.questions;
+  const savedIndex = questions?.findIndex((q) => q.id === local.savedQuestion) ?? -1;
+  const index = Math.min(chosenIndex ?? Math.max(0, savedIndex), Math.max(0, section.questionCount - 1));
+  const question = questions?.[index];
+  const offset = sections.filter((s) => s.position < section.position).reduce((n, s) => n + s.questionCount, 0);
   const isLastSection = local.current === sections.length;
+  const isLastQuestion = index >= section.questionCount - 1;
   const canAnswer = local.ready && !sealed;
+
+  // The question on screen counts as visited (and is where a reload comes back to).
+  const { visit } = local;
+  const shownId = local.ready ? question?.id : undefined;
+  useEffect(() => {
+    if (shownId) visit(shownId);
+  }, [shownId, visit]);
 
   // Keep the service worker's idea of the network mode fresh (every snapshot).
   useEffect(() => {
@@ -87,11 +107,17 @@ export function ExamRunner({ view }: { view: AttemptView }) {
     await local.submit();
   }
 
-  async function goTo(position: number) {
+  /** Show question `index` of section `position`, opening that section first if needed. */
+  async function show(position: number, target: number) {
+    if (position === local.current) {
+      setChosenIndex(target);
+      return;
+    }
     setUnlocking(true);
     const result = await local.goToSection(position);
     setUnlocking(false);
     if (result.ok) {
+      setChosenIndex(target);
       window.scrollTo({ top: 0 });
       return;
     }
@@ -99,84 +125,70 @@ export function ExamRunner({ view }: { view: AttemptView }) {
     else toast.error(result.message);
   }
 
+  function next() {
+    if (!isLastQuestion) setChosenIndex(index + 1);
+    else if (!isLastSection) void show(local.current + 1, 0);
+    else setConfirmingSubmit(true);
+  }
+
+  function previous() {
+    if (index > 0) setChosenIndex(index - 1);
+    else if (local.current > 1) {
+      const prev = sections.find((s) => s.position === local.current - 1);
+      void show(local.current - 1, Math.max(0, (prev?.questionCount ?? 1) - 1));
+    }
+  }
+
   if (sync.wrongDevice) return <WrongDevice onTakeOver={local.takeOver} />;
   if (local.loadError) return <Blocked title="Can't run the exam here" text={local.loadError} />;
 
-  const lowTime = remaining < 60_000;
-  const warnTime = remaining < 5 * 60_000;
+  const seen = new Set([...local.visited, ...Object.keys(answers).filter((id) => answers[id]?.optionId)]);
+  const counts: OverviewCounts = {
+    total,
+    answered: answeredCount,
+    notAnswered: Math.max(0, seen.size - answeredCount),
+    notVisited: Math.max(0, total - seen.size),
+    marked: local.marked.size,
+  };
 
   return (
     <div className="flex flex-1 flex-col">
       <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
-        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
           <div className="min-w-0">
             <p className="truncate font-semibold">{view.examTitle}</p>
-            <p className="text-xs text-muted-foreground">
-              {answeredCount}/{total} answered
+            <p className="truncate text-xs text-foreground/55">
+              Section {section.position} of {sections.length} · {section.title}
             </p>
           </div>
           <div className="flex items-center gap-3">
             <NetworkBadge snapshot={network} />
             <SyncBadge sync={sync} />
             <span
-              role="timer"
-              aria-label="Time remaining"
               className={cn(
-                "rounded-md px-2 py-1 font-mono text-lg tabular-nums",
-                lowTime ? "bg-destructive/10 text-destructive" : warnTime ? "bg-amber-500/10 text-amber-600" : "",
+                "rounded-md px-2 py-1 font-mono text-base tabular-nums lg:hidden",
+                remaining < 60_000 ? "bg-destructive/10 text-destructive" : remaining < 5 * 60_000 ? "bg-amber-500/10 text-amber-600" : "",
               )}
+              aria-hidden
             >
               {formatClock(remaining)}
             </span>
-            <Button onClick={() => setConfirmingSubmit(true)} disabled={!canAnswer}>
+            <Button onClick={() => setConfirmingSubmit(true)} disabled={!canAnswer} className="h-9 rounded-full px-4">
               Submit
             </Button>
           </div>
         </div>
-
-        <nav aria-label="Sections" className="mx-auto flex max-w-4xl gap-1 overflow-x-auto px-4 pb-2">
-          {sections.map((s) => {
-            // The next section counts as open to click once its key was prefetched (step 8).
-            const prefetched = s.position > local.furthest && Boolean(local.keyed[s.id]);
-            const readyOffline = prefetched && local.download.ready.includes(s.id);
-            const unlocked = s.position <= local.furthest || prefetched;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                disabled={!unlocked || sealed}
-                onClick={() => goTo(s.position)}
-                aria-current={s.position === local.current ? "step" : undefined}
-                className={cn(
-                  "flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors",
-                  s.position === local.current
-                    ? "bg-primary text-primary-foreground"
-                    : unlocked
-                      ? "hover:bg-muted"
-                      : "cursor-not-allowed text-muted-foreground",
-                )}
-              >
-                {!unlocked && <Lock className="size-3" aria-label="Locked" />}
-                {s.position}. {s.title}
-                {readyOffline && (
-                  <HardDriveDownload className="size-3 text-primary" aria-label="Ready offline" data-testid="ready-offline" />
-                )}
-              </button>
-            );
-          })}
-        </nav>
         <OfflineBanner snapshot={network} />
       </header>
 
       {confirmingSubmit && canAnswer && (
         <div className="border-b bg-muted/50">
-          <div className="mx-auto flex max-w-4xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm">
               Submit now?{" "}
-              {total - answeredCount > 0
-                ? `${plural(total - answeredCount, "question")} still unanswered.`
-                : "All questions answered."}{" "}
-              You can&apos;t change answers after submitting.
+              {total - answeredCount > 0 ? `${plural(total - answeredCount, "question")} still unanswered.` : "All questions answered."}
+              {counts.marked > 0 && ` ${plural(counts.marked, "question")} marked for review.`} You can&apos;t change answers after
+              submitting.
             </p>
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setConfirmingSubmit(false)}>
@@ -188,68 +200,92 @@ export function ExamRunner({ view }: { view: AttemptView }) {
         </div>
       )}
 
-      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 py-6">
-        {sealed ? (
+      {sealed ? (
+        <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6">
           <Sealed sync={sync} answered={answeredCount} total={total} />
-        ) : !local.ready ? (
+        </main>
+      ) : !local.ready ? (
+        <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6">
           <Preparing sync={sync} />
-        ) : (
-          <>
-            <h2 className="text-xl font-semibold tracking-tight">
-              Section {section.position}: {section.title}
-            </h2>
+        </main>
+      ) : (
+        <div className="mx-auto grid w-full max-w-7xl flex-1 items-start gap-6 px-4 py-6 lg:grid-cols-[15rem_minmax(0,1fr)_16rem]">
+          <nav aria-label="Questions" className="order-2 lg:sticky lg:top-24 lg:order-1 lg:max-h-[calc(100svh-7rem)] lg:overflow-y-auto">
+            <QuestionPalette
+              sections={sections}
+              answers={answers}
+              visited={local.visited}
+              marked={local.marked}
+              current={{ position: section.position, index }}
+              furthest={local.furthest}
+              keyed={local.keyed}
+              downloaded={local.download.ready}
+              disabled={!canAnswer || unlocking}
+              onSelect={(position, i) => void show(position, i)}
+            />
+          </nav>
 
-            {!section.questions && <SectionLoading download={local.download} hasKey={Boolean(local.keyed[section.id])} />}
-
-            {section.questions?.map((q) => (
+          <main className="order-1 flex min-w-0 flex-col gap-4 lg:order-2">
+            {question ? (
               <QuestionCard
-                key={q.id}
-                question={q}
-                answer={answers[q.id]}
+                key={question.id}
+                question={question}
+                number={offset + index + 1}
+                sectionTitle={section.title}
+                answer={answers[question.id]}
                 confirmedUpTo={sync.confirmedUpTo}
                 disabled={!canAnswer}
-                onChoose={(optionId) => local.choose(q.id, optionId)}
+                marked={local.marked.has(question.id)}
+                onToggleMark={() => local.toggleMark(question.id)}
+                onChoose={(optionId) => local.choose(question.id, optionId)}
                 image={
-                  q.image && (
+                  question.image && (
                     <QuestionImage
-                      image={q.image}
-                      have={local.mediaOnDevice(q.image.id)}
+                      image={question.image}
+                      have={local.mediaOnDevice(question.image.id)}
                       offline={network?.mode === "offline"}
                       onVisible={local.focusMedia}
                     />
                   )
                 }
               />
-            ))}
+            ) : (
+              <SectionLoading download={local.download} hasKey={Boolean(local.keyed[section.id])} />
+            )}
 
-            <div className="flex items-center justify-between gap-2 pt-2">
+            <div className="flex items-center justify-between gap-2">
               <Button
                 variant="outline"
-                disabled={local.current === 1 || unlocking}
-                onClick={() => goTo(local.current - 1)}
+                className="h-10 rounded-full px-4"
+                disabled={(local.current === 1 && index === 0) || unlocking}
+                onClick={previous}
               >
-                <ChevronLeft /> Previous section
+                <ChevronLeft /> Previous
               </Button>
-              {isLastSection ? (
-                <Button onClick={() => setConfirmingSubmit(true)}>Finish &amp; submit</Button>
-              ) : (
-                <Button disabled={unlocking} onClick={() => goTo(local.current + 1)}>
-                  {unlocking ? <Loader2 className="animate-spin" /> : null}
-                  Next section <ChevronRight />
-                </Button>
-              )}
+              <Button className="h-10 rounded-full px-5" disabled={unlocking || !canAnswer} onClick={next}>
+                {unlocking && <Loader2 className="animate-spin" />}
+                {!isLastQuestion ? "Next" : !isLastSection ? "Next section" : "Finish"}
+                <ChevronRight />
+              </Button>
             </div>
-          </>
-        )}
-      </main>
+          </main>
 
-      {debugOpen && <DebugPanel
+          <div className="order-3 flex flex-col gap-4 lg:sticky lg:top-24">
+            <TimerCard remainingMs={remaining} className="hidden lg:block" />
+            <Overview counts={counts} />
+          </div>
+        </div>
+      )}
+
+      {debugOpen && (
+        <DebugPanel
           snapshot={network}
           sync={sync}
           prefetch={{ ...local.prefetch, last: local.lastPrefetch }}
           media={{ state: local.media, sectionHd: local.sectionHd }}
           onClose={() => setDebugOpen(false)}
-        />}
+        />
+      )}
     </div>
   );
 }
@@ -258,16 +294,24 @@ export function ExamRunner({ view }: { view: AttemptView }) {
 
 function QuestionCard({
   question,
+  number,
+  sectionTitle,
   answer,
   confirmedUpTo,
   disabled,
+  marked,
+  onToggleMark,
   onChoose,
   image,
 }: {
   question: ExamQuestion;
+  number: number;
+  sectionTitle: string;
   answer: LocalAnswer | undefined;
   confirmedUpTo: number;
   disabled: boolean;
+  marked: boolean;
+  onToggleMark: () => void;
   onChoose: (optionId: string | null) => void;
   image?: React.ReactNode;
 }) {
@@ -277,45 +321,63 @@ function QuestionCard({
   const saved = !answer || answer.seq === 0 ? undefined : answer.seq <= confirmedUpTo ? "synced" : "device";
 
   return (
-    <section aria-labelledby={`${name}-prompt`} className="flex flex-col gap-3 rounded-xl border p-4">
-      <div className="flex items-start justify-between gap-3">
-        <p id={`${name}-prompt`} className="font-medium">
-          <span className="text-muted-foreground">Q{question.position}.</span> {question.prompt}
-        </p>
-        <SaveIndicator state={saved} />
+    <section aria-labelledby={`${name}-prompt`} data-question={question.id} className="flex flex-col gap-5 rounded-2xl border bg-card p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-2xl font-semibold tabular-nums">Q.{number}</span>
+          <span className="rounded-full border px-2.5 py-0.5 text-xs text-foreground/65">{sectionTitle}</span>
+          <span className="rounded-full border px-2.5 py-0.5 text-xs text-foreground/65">Single choice</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <SaveIndicator state={saved} />
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn("rounded-full", marked && "border-chart-3/50 bg-chart-3/10 text-violet-700 hover:bg-chart-3/15 dark:text-violet-300")}
+            disabled={disabled}
+            onClick={onToggleMark}
+            aria-pressed={marked}
+            data-testid="mark-for-review"
+          >
+            {marked ? <BookmarkCheck /> : <Bookmark />}
+            {marked ? "Marked for review" : "Mark for review"}
+          </Button>
+        </div>
       </div>
-      {image}
+
+      <p id={`${name}-prompt`} className="text-lg leading-relaxed">
+        {question.prompt}
+      </p>
+      {image && <div className="max-w-xl">{image}</div>}
+
       <RadioGroup
         aria-labelledby={`${name}-prompt`}
         value={selected}
         onValueChange={(value) => onChoose(value as string)}
         disabled={disabled}
+        className="gap-2.5"
       >
         {question.options.map((o) => (
           <Label
             key={o.id}
             htmlFor={`${name}-${o.id}`}
             className={cn(
-              "flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 font-normal transition-colors hover:bg-muted/50",
-              selected === o.id && "border-primary bg-primary/5",
+              "flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3.5 text-base font-normal transition-colors hover:bg-muted/60",
+              selected === o.id && "border-primary bg-primary/10 hover:bg-primary/15",
             )}
           >
-            <RadioGroupItem id={`${name}-${o.id}`} value={o.id} />
+            <RadioGroupItem id={`${name}-${o.id}`} value={o.id} className="border-foreground/30" />
+            <span className="w-5 text-sm font-medium text-foreground/50">{o.id})</span>
             <span>{o.text}</span>
           </Label>
         ))}
       </RadioGroup>
-      {selected && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="self-start text-muted-foreground"
-          disabled={disabled}
-          onClick={() => onChoose(null)}
-        >
-          Clear selection
+
+      <div className="flex justify-start">
+        <Button variant="ghost" size="sm" className="rounded-full text-foreground/65" disabled={disabled || !selected} onClick={() => onChoose(null)}>
+          <Eraser /> Clear response
         </Button>
-      )}
+      </div>
     </section>
   );
 }
@@ -327,7 +389,7 @@ function SaveIndicator({ state }: { state: "device" | "synced" | undefined }) {
       ? { icon: <Check className="size-3.5" />, text: "Saved" }
       : { icon: <HardDrive className="size-3.5" />, text: "Saved on this device" };
   return (
-    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
+    <span className="flex shrink-0 items-center gap-1 text-xs text-foreground/55" aria-live="polite">
       {icon}
       {text}
     </span>

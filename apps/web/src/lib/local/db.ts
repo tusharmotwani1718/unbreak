@@ -31,6 +31,14 @@ export type LocalAttempt = {
   sealed: boolean;
   /** Last status the server reported. */
   serverStatus: AttemptStatus;
+  /**
+   * Exam navigation, on this device only (never synced, never graded):
+   * questions shown at least once, questions marked for review, and the
+   * question on screen (restored after a reload).
+   */
+  visited?: string[];
+  marked?: string[];
+  currentQuestion?: string | null;
 };
 
 /** Current answer per question, for display. */

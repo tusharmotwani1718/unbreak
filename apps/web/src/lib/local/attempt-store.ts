@@ -270,6 +270,34 @@ export async function setFurthestSection(attemptId: string, furthest: number) {
   await tx.done;
 }
 
+/** The student is looking at this question: it counts as visited, and is where a reload returns to. */
+export async function setQuestionVisited(attemptId: string, questionId: string) {
+  const db = await localDb();
+  const tx = db.transaction("attempts", "readwrite");
+  const attempt = await tx.store.get(attemptId);
+  if (attempt) {
+    const visited = attempt.visited ?? [];
+    await tx.store.put({
+      ...attempt,
+      visited: visited.includes(questionId) ? visited : [...visited, questionId],
+      currentQuestion: questionId,
+    });
+  }
+  await tx.done;
+}
+
+/** Mark or unmark a question for review (device only: it only changes the palette). */
+export async function setQuestionMarked(attemptId: string, questionId: string, marked: boolean) {
+  const db = await localDb();
+  const tx = db.transaction("attempts", "readwrite");
+  const attempt = await tx.store.get(attemptId);
+  if (attempt) {
+    const rest = (attempt.marked ?? []).filter((id) => id !== questionId);
+    await tx.store.put({ ...attempt, marked: marked ? [...rest, questionId] : rest });
+  }
+  await tx.done;
+}
+
 export async function setCurrentSection(attemptId: string, position: number) {
   const db = await localDb();
   const tx = db.transaction("attempts", "readwrite");

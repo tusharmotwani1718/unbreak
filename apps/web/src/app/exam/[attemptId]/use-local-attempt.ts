@@ -21,6 +21,8 @@ import {
   setCurrentSection,
   recordOpenSection,
   setFurthestSection,
+  setQuestionMarked,
+  setQuestionVisited,
 } from "@/lib/local/attempt-store";
 import { getKeys, putKey } from "@/lib/local/box-store";
 import { clientId, type LocalAnswer, type LocalBox, type LocalKey } from "@/lib/local/db";
@@ -86,6 +88,10 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   const [furthest, setFurthest] = useState(view.furthestSection);
   const [current, setCurrent] = useState(view.furthestSection);
   const [sealed, setSealed] = useState(false);
+  /** Exam navigation on this device only (see LocalAttempt.visited). */
+  const [visited, setVisited] = useState<Set<string>>(() => new Set());
+  const [marked, setMarked] = useState<Set<string>>(() => new Set());
+  const [savedQuestion, setSavedQuestion] = useState<string | null>(null);
   // Until the local copy is open, count from the page's own serverNow.
   const [pageClock] = useState<ClockAnchor>(() => ({
     serverMs: Date.parse(view.serverNow),
@@ -137,6 +143,9 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
         setFurthest(opened.attempt.furthestSection);
         setCurrent(opened.attempt.currentSection);
         setSealed(opened.attempt.sealed);
+        setVisited(new Set(opened.attempt.visited ?? []));
+        setMarked(new Set(opened.attempt.marked ?? []));
+        setSavedQuestion(opened.attempt.currentQuestion ?? null);
         setFresh(opened.fresh);
 
         started = new SyncEngine(view.attemptId, clientId(), {
@@ -385,6 +394,29 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     return { have: list.filter((m) => haveMedia.has(mediaKey(m.id, "high"))).length, total: list.length };
   }, [currentSection, haveMedia]);
 
+  /** A question is on screen: visited, and where a reload comes back to. */
+  const visit = useCallback(
+    (questionId: string) => {
+      setVisited((prev) => (prev.has(questionId) ? prev : new Set(prev).add(questionId)));
+      void setQuestionVisited(view.attemptId, questionId);
+    },
+    [view.attemptId],
+  );
+
+  const toggleMark = useCallback(
+    (questionId: string) => {
+      const next = !marked.has(questionId);
+      setMarked((prev) => {
+        const copy = new Set(prev);
+        if (next) copy.add(questionId);
+        else copy.delete(questionId);
+        return copy;
+      });
+      void setQuestionMarked(view.attemptId, questionId, next);
+    },
+    [view.attemptId, marked],
+  );
+
   /** Move the attempt to this device, then start again from the server's copy. */
   const takeOver = useCallback(async () => {
     const result = await claimAttempt(view.attemptId, clientId());
@@ -420,6 +452,12 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     goToSection,
     prefetch,
     lastPrefetch,
+    /** Exam navigation (device only). */
+    visited,
+    marked,
+    savedQuestion,
+    visit,
+    toggleMark,
     /** Images (step 9). */
     media,
     sectionHd,
