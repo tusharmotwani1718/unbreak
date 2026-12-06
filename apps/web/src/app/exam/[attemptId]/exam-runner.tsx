@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CloudOff,
   HardDrive,
   Loader2,
   Lock,
@@ -25,11 +26,11 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useNetwork } from "@/hooks/use-network";
 import { useNow } from "@/hooks/use-now";
+import type { DownloadState } from "@/lib/lobby/downloader";
 import type { LocalAnswer } from "@/lib/local/db";
 import type { SyncState } from "@/lib/local/sync";
 import { cn } from "@/lib/utils";
 import { formatClock, plural } from "@/lib/format";
-import { reachSection } from "../actions";
 import { useLocalAttempt, type ClockAnchor } from "./use-local-attempt";
 
 /**
@@ -85,27 +86,15 @@ export function ExamRunner({ view }: { view: AttemptView }) {
   }
 
   async function goTo(position: number) {
-    if (position <= local.furthest) {
-      local.showSection(position);
+    setUnlocking(true);
+    const result = await local.goToSection(position);
+    setUnlocking(false);
+    if (result.ok) {
       window.scrollTo({ top: 0 });
       return;
     }
-    setUnlocking(true);
-    try {
-      const result = await reachSection(view.attemptId, position);
-      if (!result.ok) {
-        if (result.code === "ATTEMPT_CLOSED") router.refresh();
-        else toast.error(result.error);
-        return;
-      }
-      await local.unlocked(result.sections, result.furthestSection, position);
-      window.scrollTo({ top: 0 });
-    } catch {
-      // The server action never got a reply. Opening sections offline comes with step 7.
-      toast.error("You're offline. The next section opens once you're back online.");
-    } finally {
-      setUnlocking(false);
-    }
+    if (result.reason === "closed") router.refresh();
+    else toast.error(result.message);
   }
 
   if (sync.wrongDevice) return <WrongDevice onTakeOver={local.takeOver} />;
@@ -201,6 +190,8 @@ export function ExamRunner({ view }: { view: AttemptView }) {
             <h2 className="text-xl font-semibold tracking-tight">
               Section {section.position}: {section.title}
             </h2>
+
+            {!section.questions && <SectionLoading download={local.download} hasKey={Boolean(local.keyed[section.id])} />}
 
             {section.questions?.map((q) => (
               <QuestionCard
@@ -341,6 +332,22 @@ function SyncBadge({ sync }: { sync: SyncState }) {
       {/* The ticking part stays out of the live region, so screen readers aren't told every second. */}
       {extra && <span aria-hidden>{extra}</span>}
     </span>
+  );
+}
+
+/** The section is open but its questions aren't decrypted yet (box still downloading, or no key yet). */
+function SectionLoading({ download, hasKey }: { download: DownloadState; hasKey: boolean }) {
+  const text =
+    download.paused === "offline"
+      ? "This section's questions aren't on this device yet. They'll download as soon as you're back online."
+      : !hasKey
+        ? "Opening this section…"
+        : "Downloading this section…";
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-dashed p-6 text-sm text-muted-foreground">
+      {download.paused === "offline" ? <CloudOff className="size-4" /> : <Loader2 className="size-4 animate-spin" />}
+      {text}
+    </div>
   );
 }
 

@@ -8,12 +8,21 @@ export type ExamQuestion = {
   options: QuestionOption[];
 };
 
-/** Every section is listed; `questions` is only present once it's unlocked. */
+/** The lobby opens this long before a scheduled exam's start (mirrors lobby_lead_seconds() in SQL). */
+export const LOBBY_LEAD_SECONDS = 900;
+
+/**
+ * Every section is listed. The questions never come with the page: the
+ * device decrypts them from its downloaded box once the section's key is
+ * released (`questions` is filled in on the device).
+ */
 export type ExamSection = {
   id: string;
   position: number;
   title: string;
   questionCount: number;
+  /** Content version (see the box); a downloaded box with another version is stale. */
+  version: string;
   questions?: ExamQuestion[];
 };
 
@@ -21,6 +30,8 @@ export type ExamSection = {
 export type AttemptView = {
   attemptId: string;
   examId: string;
+  /** The student: boxes on the device are encrypted for them alone. */
+  studentId: string;
   examTitle: string;
   startedAt: string;
   deadlineAt: string;

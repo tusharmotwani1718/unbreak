@@ -10,5 +10,6 @@ export type AttemptStatus = Enums<"attempt_status">;
 export type QuestionOption = { id: string; text: string };
 
 export type { ExamQuestion, ExamSection, AttemptView } from "./exam";
+export { LOBBY_LEAD_SECONDS } from "./exam";
 export { MAX_SYNC_BATCH } from "./sync";
 export type { SyncEvent, SyncRequest, SyncResponse, SyncErrorCode } from "./sync";

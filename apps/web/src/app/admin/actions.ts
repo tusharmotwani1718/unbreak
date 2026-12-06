@@ -25,6 +25,8 @@ const examDetails = z.object({
     .int("Duration must be whole minutes.")
     .min(1, "Duration must be at least 1 minute.")
     .max(600, "Duration can be at most 600 minutes."),
+  /** Scheduled start (ISO, set by the browser), or empty for an on-demand exam. */
+  startsAt: z.union([z.literal(""), z.iso.datetime({ message: "Invalid start time." })]).optional(),
 });
 
 const uuid = z.uuid();
@@ -48,6 +50,7 @@ export async function createExam(_prev: ActionResult | null, formData: FormData)
       title: parsed.data.title,
       description: parsed.data.description,
       duration_seconds: parsed.data.durationMinutes * 60,
+      starts_at: parsed.data.startsAt || null,
       created_by: admin.id,
     })
     .select("id")
@@ -73,6 +76,7 @@ export async function updateExam(
       title: parsed.data.title,
       description: parsed.data.description,
       duration_seconds: parsed.data.durationMinutes * 60,
+      starts_at: parsed.data.startsAt || null,
     })
     .eq("id", examId);
   if (error) return fail(dbErrorMessage(error));

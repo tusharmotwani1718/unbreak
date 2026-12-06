@@ -12,4 +12,6 @@ export const env = {
   supabaseUrl: required("SUPABASE_URL"),
   supabasePublishableKey: required("SUPABASE_PUBLISHABLE_KEY"),
   supabaseSecretKey: required("SUPABASE_SECRET_KEY"),
+  /** Derives each student's section keys (step 7). Changing it invalidates downloaded lobbies. */
+  bundleKeySecret: required("BUNDLE_KEY_SECRET"),
 };

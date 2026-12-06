@@ -1,19 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import type { AttemptView, ExamSection } from "@unbreak/shared";
+import type { AttemptView, ExamQuestion, ExamSection } from "@unbreak/shared";
+import { openSection } from "@/lib/crypto/section-box";
+import { BoxDownloader, type DownloadState } from "@/lib/lobby/downloader";
+import { requestKey, type KeyReply } from "@/lib/lobby/keys";
 import {
   countPending,
   openAttempt,
   recordAnswer,
   recordSubmit,
   resetAttempt,
-  saveSections,
   SealedError,
   setCurrentSection,
+  setFurthestSection,
 } from "@/lib/local/attempt-store";
-import { clientId, type LocalAnswer, type LocalSection } from "@/lib/local/db";
+import { getKeys, putKey } from "@/lib/local/box-store";
+import { clientId, type LocalAnswer, type LocalBox, type LocalKey } from "@/lib/local/db";
 import { SyncEngine, type ClockAnchor, type SyncState } from "@/lib/local/sync";
 import { SYNC } from "@/lib/local/sync-policy";
 import type { NetworkSnapshot } from "@/lib/network/types";
@@ -35,13 +39,19 @@ const IDLE_SYNC: SyncState = {
   lastBatch: null,
   requests: 0,
 };
+const IDLE_DOWNLOAD: DownloadState = { total: 0, have: 0, ready: [], current: null, paused: null, error: null, serverNow: null };
 const noSubscribe = () => () => {};
 const idle = () => IDLE_SYNC;
+const idleDownload = () => IDLE_DOWNLOAD;
+
+export type OpenResult = { ok: true } | { ok: false; reason: "offline" | "closed" | "error"; message: string };
 
 /**
  * The exam as this device holds it. Answers are read from and written to
  * IndexedDB; the sync engine sends them to the server in the background, at
- * the pace the network mode calls for.
+ * the pace the network mode calls for. Questions come from encrypted boxes
+ * on the device (downloaded in the lobby or in the background), decrypted in
+ * memory once the server releases a section's key.
  */
 export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | null) {
   const [loaded, setLoaded] = useState(false);
@@ -49,7 +59,10 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   const [loadError, setLoadError] = useState<string | null>(null);
   const [engine, setEngine] = useState<SyncEngine | null>(null);
   const [answers, setAnswers] = useState<Record<string, LocalAnswer>>({});
-  const [localSections, setLocalSections] = useState<LocalSection[]>([]);
+  const [boxes, setBoxes] = useState<Record<string, LocalBox>>({});
+  const [keys, setKeys] = useState<Record<string, LocalKey>>({});
+  const [opened, setOpened] = useState<Record<string, ExamQuestion[]>>({});
+  const [downloader, setDownloader] = useState<BoxDownloader | null>(null);
   const [furthest, setFurthest] = useState(view.furthestSection);
   const [current, setCurrent] = useState(view.furthestSection);
   const [sealed, setSealed] = useState(false);
@@ -62,6 +75,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   useEffect(() => {
     let cancelled = false;
     let started: SyncEngine | null = null;
+    let fetching: BoxDownloader | null = null;
 
     (async () => {
       try {
@@ -69,8 +83,26 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
         const pending = await countPending(view.attemptId);
         if (cancelled) return;
 
+        const storedKeys = await getKeys(
+          view.sections.map((s) => s.id),
+          view.studentId,
+        );
+        if (cancelled) return;
+        fetching = new BoxDownloader(
+          view.examId,
+          view.studentId,
+          view.sections.map(({ id, position, version }) => ({ id, position, version })),
+          (box) => setBoxes((prev) => ({ ...prev, [box.sectionId]: box })),
+        );
+        // A released key says which content version is current.
+        for (const k of storedKeys) fetching.setVersion(k.sectionId, k.version);
+        const existing = await fetching.start();
+        if (cancelled) return;
+        setDownloader(fetching);
+        setBoxes(Object.fromEntries(existing.map((b) => [b.sectionId, b])));
+        setKeys(Object.fromEntries(storedKeys.map((k) => [k.sectionId, k])));
+
         setAnswers(Object.fromEntries(opened.answers.map((a) => [a.questionId, a])));
-        setLocalSections(opened.sections);
         setFurthest(opened.attempt.furthestSection);
         setCurrent(opened.attempt.currentSection);
         setSealed(opened.attempt.sealed);
@@ -95,6 +127,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     return () => {
       cancelled = true;
       started?.stop();
+      fetching?.stop();
     };
   }, [view]);
 
@@ -107,11 +140,71 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     engine?.setNetwork(mode, serverSlow);
   }, [engine, mode, serverSlow]);
 
-  /** Section list from the page, with questions from the device for unlocked ones. */
-  const sections: ExamSection[] = useMemo(() => {
-    const byId = new Map(localSections.map((s) => [s.sectionId, s]));
-    return view.sections.map((s) => ({ ...s, questions: byId.get(s.id)?.questions ?? s.questions }));
-  }, [view.sections, localSections]);
+  // So does the box download.
+  const download = useSyncExternalStore(downloader?.subscribe ?? noSubscribe, downloader?.getState ?? idleDownload, idleDownload);
+  useEffect(() => {
+    downloader?.setMode(mode);
+  }, [downloader, mode]);
+
+  // Decrypt every section whose box and key are both on the device (in memory only).
+  useEffect(() => {
+    let cancelled = false;
+    for (const s of view.sections) {
+      const box = boxes[s.id];
+      const key = keys[s.id];
+      if (!box || !key || opened[s.id]) continue;
+      if (box.version !== key.version) {
+        // The admin changed this section after the box was downloaded: fetch it again.
+        downloader?.setVersion(s.id, key.version);
+        void downloader?.need(s.id);
+        continue;
+      }
+      openSection(box, key.key).then(
+        (questions) => !cancelled && setOpened((prev) => ({ ...prev, [s.id]: questions })),
+        (error) => console.error(`Couldn't decrypt section ${s.position}:`, error),
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [view.sections, boxes, keys, opened, downloader]);
+
+  /** Ask the server for a section's key (= open it) and keep it on the device. */
+  const fetchKey = useCallback(
+    async (position: number): Promise<KeyReply> => {
+      const reply = await requestKey(view.attemptId, position);
+      if (!reply.ok) return reply;
+      const key: LocalKey = { sectionId: reply.sectionId, ownerId: view.studentId, key: reply.key, version: reply.version };
+      await putKey(key);
+      await setFurthestSection(view.attemptId, reply.furthestSection);
+      setKeys((prev) => ({ ...prev, [key.sectionId]: key }));
+      setFurthest((f) => Math.max(f, reply.furthestSection));
+      downloader?.setVersion(key.sectionId, key.version);
+      void downloader?.need(key.sectionId); // jumps the queue if the box isn't here yet
+      return reply;
+    },
+    [view.attemptId, view.studentId, downloader],
+  );
+
+  // Sections already reached but whose key isn't on this device (a late start,
+  // another device, cleared storage): fetch those keys once there's a connection.
+  const asking = useRef(new Set<number>());
+  useEffect(() => {
+    if (!loaded || !downloader || mode === "offline") return;
+    for (const s of view.sections) {
+      if (s.position > furthest || keys[s.id] || asking.current.has(s.position)) continue;
+      asking.current.add(s.position);
+      void fetchKey(s.position).then((reply) => {
+        if (!reply.ok) asking.current.delete(s.position); // try again on the next change
+      });
+    }
+  }, [loaded, downloader, mode, view.sections, furthest, keys, fetchKey]);
+
+  /** Section list from the page, with questions decrypted on the device for opened ones. */
+  const sections: ExamSection[] = useMemo(
+    () => view.sections.map((s) => ({ ...s, questions: opened[s.id] })),
+    [view.sections, opened],
+  );
 
   const choose = useCallback(
     async (questionId: string, optionId: string | null) => {
@@ -145,23 +238,25 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     [view.attemptId],
   );
 
-  /** Store sections the server just unlocked, then show the new one. */
-  const unlocked = useCallback(
-    async (newSections: ExamSection[], newFurthest: number, show: number) => {
-      await saveSections(view.attemptId, view.examId, newSections, newFurthest);
-      setLocalSections((prev) => {
-        const byId = new Map(prev.map((s) => [s.sectionId, s]));
-        for (const s of newSections) {
-          if (s.questions) {
-            byId.set(s.id, { sectionId: s.id, examId: view.examId, position: s.position, title: s.title, questions: s.questions });
+  /** Move to a section, getting its key first if this device doesn't have it. */
+  const goToSection = useCallback(
+    async (position: number): Promise<OpenResult> => {
+      const section = view.sections.find((s) => s.position === position);
+      if (!section) return { ok: false, reason: "error", message: "That section doesn't exist." };
+      if (!keys[section.id]) {
+        const reply = await fetchKey(position);
+        if (!reply.ok) {
+          if (reply.code === "NETWORK") {
+            return { ok: false, reason: "offline", message: "You're offline. The next section opens once you're back online." };
           }
+          if (reply.code === "ATTEMPT_CLOSED") return { ok: false, reason: "closed", message: reply.error };
+          return { ok: false, reason: "error", message: reply.error };
         }
-        return [...byId.values()];
-      });
-      setFurthest(newFurthest);
-      showSection(show);
+      }
+      showSection(position);
+      return { ok: true };
     },
-    [view.attemptId, view.examId, showSection],
+    [view.sections, keys, fetchKey, showSection],
   );
 
   /** Move the attempt to this device, then start again from the server's copy. */
@@ -184,6 +279,9 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     loadError,
     answers,
     sections,
+    /** Which sections have their key on this device (opened). */
+    keyed: keys,
+    download,
     furthest,
     current,
     sealed,
@@ -193,7 +291,7 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
     choose,
     submit,
     showSection,
-    unlocked,
+    goToSection,
     takeOver,
   };
 }

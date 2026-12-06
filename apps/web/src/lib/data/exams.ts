@@ -1,5 +1,5 @@
 import "server-only";
-import type { ExamQuestion, ExamSection, QuestionOption } from "@unbreak/shared";
+import type { ExamQuestion, QuestionOption } from "@unbreak/shared";
 import { createAdminClient } from "@/lib/supabase/server";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -10,6 +10,8 @@ export type ExamSummary = {
   description: string;
   durationSeconds: number;
   published: boolean;
+  /** Scheduled start, or null for an exam that can be started any time. */
+  startsAt: string | null;
   sectionCount: number;
   questionCount: number;
 };
@@ -29,7 +31,7 @@ const byPosition = (a: { position: number }, b: { position: number }) => a.posit
 export async function listExams(opts: { publishedOnly?: boolean } = {}): Promise<ExamSummary[]> {
   let query = createAdminClient()
     .from("exams")
-    .select("id, title, description, duration_seconds, published, sections(id, questions(count))")
+    .select("id, title, description, duration_seconds, published, starts_at, sections(id, questions(count))")
     .order("created_at", { ascending: false });
   if (opts.publishedOnly) query = query.eq("published", true);
 
@@ -42,6 +44,7 @@ export async function listExams(opts: { publishedOnly?: boolean } = {}): Promise
     description: e.description,
     durationSeconds: e.duration_seconds,
     published: e.published,
+    startsAt: e.starts_at,
     sectionCount: e.sections.length,
     questionCount: e.sections.reduce((n, s) => n + (s.questions[0]?.count ?? 0), 0),
   }));
@@ -52,7 +55,7 @@ export async function getExamTree(examId: string, db: Db = createAdminClient()):
   const { data, error } = await db
     .from("exams")
     .select(
-      "id, title, description, duration_seconds, published, sections(id, title, position, questions(id, position, prompt, options))",
+      "id, title, description, duration_seconds, published, starts_at, sections(id, title, position, questions(id, position, prompt, options))",
     )
     .eq("id", examId)
     .maybeSingle();
@@ -65,6 +68,7 @@ export async function getExamTree(examId: string, db: Db = createAdminClient()):
     description: data.description,
     durationSeconds: data.duration_seconds,
     published: data.published,
+    startsAt: data.starts_at,
     sections: data.sections.sort(byPosition).map((s) => ({
       id: s.id,
       title: s.title,
@@ -77,15 +81,4 @@ export async function getExamTree(examId: string, db: Db = createAdminClient()):
       })),
     })),
   };
-}
-
-/** Sections as the student sees them: questions only for unlocked ones. */
-export function toStudentSections(tree: ExamTree, furthestSection: number): ExamSection[] {
-  return tree.sections.map((s) => ({
-    id: s.id,
-    position: s.position,
-    title: s.title,
-    questionCount: s.questions.length,
-    questions: s.position <= furthestSection ? s.questions : undefined,
-  }));
 }

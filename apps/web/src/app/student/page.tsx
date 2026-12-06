@@ -3,7 +3,10 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireRole } from "@/lib/auth";
 import { listStudentAttempts } from "@/lib/data/attempts";
-import { listExams } from "@/lib/data/exams";
+import { listExams, type ExamSummary } from "@/lib/data/exams";
+import { dbNow, examWindow } from "@/lib/data/lobby";
+import { createAdminClient } from "@/lib/supabase/server";
+import { Button } from "@/components/ui/button";
 import { formatDateTime, formatDuration, plural } from "@/lib/format";
 import { StartButton } from "./start-button";
 
@@ -13,6 +16,9 @@ export default async function StudentHome() {
     listExams({ publishedOnly: true }),
     listStudentAttempts(student.id),
   ]);
+
+  // Only decides which button to show (the database enforces the real times), but from the same clock.
+  const now = await dbNow(createAdminClient());
 
   return (
     <div className="flex flex-col gap-6">
@@ -39,10 +45,11 @@ export default async function StudentHome() {
               <CardContent className="text-sm text-muted-foreground">
                 {formatDuration(exam.durationSeconds)} · {plural(exam.sectionCount, "section")} ·{" "}
                 {plural(exam.questionCount, "question")}
+                {exam.startsAt && !inProgress && <p className="mt-1">Starts {formatDateTime(exam.startsAt)}</p>}
                 {inProgress && <p className="mt-1">Ends at {formatDateTime(inProgress.deadlineAt)}</p>}
               </CardContent>
               <CardFooter className="mt-auto flex items-center justify-between gap-2">
-                <StartButton examId={exam.id} resume={Boolean(inProgress)} />
+                <ExamAction exam={exam} inProgress={Boolean(inProgress)} now={now} />
                 {last && (
                   <Link href={`/exam/${last.id}`} className="text-sm text-muted-foreground hover:text-foreground">
                     {plural(finished.length, "past attempt")}
@@ -56,3 +63,21 @@ export default async function StudentHome() {
     </div>
   );
 }
+
+/**
+ * On-demand exam: Start. Scheduled exam: the lobby until it starts (sections
+ * download there, encrypted); Start once it has (a late arrival downloads as
+ * it goes); nothing once it has ended.
+ */
+function ExamAction({ exam, inProgress, now }: { exam: ExamSummary; inProgress: boolean; now: number }) {
+  const window = examWindow(exam);
+  if (inProgress || !window.startsAt || !window.endsAt) return <StartButton examId={exam.id} resume={inProgress} />;
+  if (now >= Date.parse(window.endsAt)) return <span className="text-sm text-muted-foreground">Ended</span>;
+  if (now >= Date.parse(window.startsAt)) return <StartButton examId={exam.id} resume={false} />;
+  return (
+    <Button nativeButton={false} render={<Link href={`/lobby/${exam.id}`} />}>
+      Enter lobby
+    </Button>
+  );
+}
+

@@ -1,7 +1,8 @@
 import "server-only";
 import type { AttemptStatus, AttemptView } from "@unbreak/shared";
 import { createAdminClient } from "@/lib/supabase/server";
-import { getExamTree, toStudentSections } from "./exams";
+import { getExamTree } from "./exams";
+import { studentSections } from "./lobby";
 
 export type AttemptRow = {
   id: string;
@@ -107,6 +108,7 @@ export async function getAttemptPage(attemptId: string, studentId: string): Prom
     view: {
       attemptId: row.id,
       examId: row.examId,
+      studentId,
       examTitle: tree.title,
       startedAt: row.startedAt,
       deadlineAt: row.deadlineAt,
@@ -114,7 +116,8 @@ export async function getAttemptPage(attemptId: string, studentId: string): Prom
       graceSeconds: graceRes.data,
       furthestSection: row.furthestSection,
       confirmedUpTo: row.confirmedUpTo,
-      sections: toStudentSections(tree, row.furthestSection),
+      // No questions here: the device decrypts them from its boxes once keys are released.
+      sections: await studentSections(tree),
       answers,
     },
   };

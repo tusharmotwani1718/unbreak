@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { AttemptStatus, ExamQuestion } from "@unbreak/shared";
+import type { AttemptStatus } from "@unbreak/shared";
+import type { SectionBox } from "@/lib/crypto/section-box";
 
 // The device's own copy of the exam (IndexedDB). Every answer is written here
 // first and synced to the server afterwards, so a change survives a dropped
@@ -55,13 +56,23 @@ export type LocalEvent = {
   | { type: "submit"; hash: string }
 );
 
-/** An unlocked section's questions (plain for now; encrypted from step 7). */
-export type LocalSection = {
+/**
+ * A downloaded section: its questions encrypted for one student (step 7).
+ * Never stored decrypted; decrypted in memory once its key is released.
+ */
+export type LocalBox = SectionBox & {
+  /** The student it's encrypted for: another student on this browser can't use it. */
+  ownerId: string;
+  downloadedAt: number;
+};
+
+/** A released section key (base64). Kept apart from the boxes: a box can arrive before or after its key. */
+export type LocalKey = {
   sectionId: string;
-  examId: string;
-  position: number;
-  title: string;
-  questions: ExamQuestion[];
+  ownerId: string;
+  key: string;
+  /** Content version the server reported with the key; a box with another version is stale. */
+  version: string;
 };
 
 export interface UnbreakDB extends DBSchema {
@@ -80,26 +91,36 @@ export interface UnbreakDB extends DBSchema {
   };
   sections: {
     key: string; // sectionId
-    value: LocalSection;
+    value: LocalBox;
     indexes: { "by-exam": string };
+  };
+  keys: {
+    key: string; // sectionId
+    value: LocalKey;
   };
 }
 
 let dbPromise: Promise<IDBPDatabase<UnbreakDB>> | null = null;
 
 export function localDb(): Promise<IDBPDatabase<UnbreakDB>> {
-  dbPromise ??= openDB<UnbreakDB>("unbreak", 1, {
-    upgrade(db) {
-      db.createObjectStore("attempts", { keyPath: "attemptId" });
+  dbPromise ??= openDB<UnbreakDB>("unbreak", 2, {
+    upgrade(db, oldVersion) {
+      if (oldVersion < 1) {
+        db.createObjectStore("attempts", { keyPath: "attemptId" });
 
-      const answers = db.createObjectStore("answers", { keyPath: ["attemptId", "questionId"] });
-      answers.createIndex("by-attempt", "attemptId");
+        const answers = db.createObjectStore("answers", { keyPath: ["attemptId", "questionId"] });
+        answers.createIndex("by-attempt", "attemptId");
 
-      const events = db.createObjectStore("events", { keyPath: ["attemptId", "seq"] });
-      events.createIndex("by-status", ["attemptId", "status"]);
-
-      const sections = db.createObjectStore("sections", { keyPath: "sectionId" });
-      sections.createIndex("by-exam", "examId");
+        const events = db.createObjectStore("events", { keyPath: ["attemptId", "seq"] });
+        events.createIndex("by-status", ["attemptId", "status"]);
+      }
+      if (oldVersion < 2) {
+        // v1 kept unlocked sections in plain text; v2 keeps encrypted boxes. Start that store over.
+        if (db.objectStoreNames.contains("sections")) db.deleteObjectStore("sections");
+        const sections = db.createObjectStore("sections", { keyPath: "sectionId" });
+        sections.createIndex("by-exam", "examId");
+        db.createObjectStore("keys", { keyPath: "sectionId" });
+      }
       // media: added with step 9.
     },
   });

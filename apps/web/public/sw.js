@@ -28,7 +28,7 @@ const PAGE_CACHE = `unbreak-pages-${VERSION}`;
 const NAV_TIMEOUT_MS = 4000;
 
 // Pages a student may need to reload offline.
-const OFFLINE_PAGES = [/^\/exam\/[^/]+\/?$/, /^\/student\/?$/];
+const OFFLINE_PAGES = [/^\/exam\/[^/]+\/?$/, /^\/lobby\/[^/]+\/?$/, /^\/student\/?$/];
 
 // The network mode the page last reported. Trusted only while fresh: the page
 // re-reports with every ping snapshot (at most ~18 s apart), so an old report

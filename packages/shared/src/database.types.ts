@@ -126,6 +126,7 @@ export type Database = {
           duration_seconds: number
           id: string
           published: boolean
+          starts_at: string | null
           title: string
         }
         ComputedFields: never
@@ -136,6 +137,7 @@ export type Database = {
           duration_seconds: number
           id?: string
           published?: boolean
+          starts_at?: string | null
           title: string
         }
         Update: {
@@ -145,6 +147,7 @@ export type Database = {
           duration_seconds?: number
           id?: string
           published?: boolean
+          starts_at?: string | null
           title?: string
         }
         Relationships: [
@@ -271,6 +274,7 @@ export type Database = {
         Args: { p_student_id: string }
         Returns: undefined
       }
+      lobby_lead_seconds: { Args: Record<PropertyKey, never>; Returns: number }
       lock_open_attempt: {
         Args: { p_attempt_id: string; p_student_id: string }
         Returns: {

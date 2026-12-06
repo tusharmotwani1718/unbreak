@@ -27,6 +27,7 @@ import {
   updateExam,
   type ActionResult,
 } from "../../actions";
+import { StartsAtField } from "./starts-at-field";
 
 type Section = ExamTree["sections"][number];
 
@@ -136,6 +137,7 @@ function DetailsCard({ exam }: { exam: ExamTree }) {
               required
             />
           </div>
+          <StartsAtField defaultValue={exam.startsAt} />
           <div className="flex items-center gap-3">
             <Button type="submit" disabled={pending}>
               {pending ? "Saving…" : "Save details"}

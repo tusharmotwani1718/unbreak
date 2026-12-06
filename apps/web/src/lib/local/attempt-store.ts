@@ -1,4 +1,4 @@
-import type { AttemptStatus, AttemptView, ExamSection } from "@unbreak/shared";
+import type { AttemptStatus, AttemptView } from "@unbreak/shared";
 import { answerSheetHash } from "./hash";
 import type { IDBPTransaction } from "idb";
 import {
@@ -6,7 +6,6 @@ import {
   type LocalAnswer,
   type LocalAttempt,
   type LocalEvent,
-  type LocalSection,
   type UnbreakDB,
 } from "./db";
 
@@ -27,7 +26,6 @@ export class SealedError extends Error {
 export type OpenedAttempt = {
   attempt: LocalAttempt;
   answers: LocalAnswer[];
-  sections: LocalSection[];
   /** No usable local copy existed: this device started from the server's copy. */
   fresh: boolean;
   /**
@@ -39,14 +37,6 @@ export type OpenedAttempt = {
   serverNowMs: number;
 };
 
-function toLocalSections(examId: string, sections: ExamSection[]): LocalSection[] {
-  return sections.flatMap((s) =>
-    s.questions
-      ? [{ sectionId: s.id, examId, position: s.position, title: s.title, questions: s.questions }]
-      : [],
-  );
-}
-
 /** Load this attempt from IndexedDB, creating or refreshing it from the server's view. */
 export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
   const db = await localDb();
@@ -57,7 +47,6 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
   const attempts = tx.objectStore("attempts");
   const answers = tx.objectStore("answers");
   const events = tx.objectStore("events");
-  const sections = tx.objectStore("sections");
 
   let attempt = await attempts.get(view.attemptId);
 
@@ -103,12 +92,10 @@ export async function openAttempt(view: AttemptView): Promise<OpenedAttempt> {
   }
   await attempts.put(attempt);
 
-  for (const s of toLocalSections(view.examId, view.sections)) await sections.put(s);
 
   const result: OpenedAttempt = {
     attempt,
     answers: await answers.index("by-attempt").getAll(view.attemptId),
-    sections: await sections.index("by-exam").getAll(view.examId),
     fresh,
     serverNowMs: fresh ? viewServerMs : deviceNow + attempt.clockOffsetMs,
   };
@@ -232,15 +219,12 @@ export async function markConfirmed(
   return attempt;
 }
 
-export async function saveSections(attemptId: string, examId: string, sections: ExamSection[], furthest: number) {
+/** Remember how far the student has reached (after a key release). */
+export async function setFurthestSection(attemptId: string, furthest: number) {
   const db = await localDb();
-  const tx = db.transaction(["attempts", "sections"], "readwrite");
-  for (const s of toLocalSections(examId, sections)) await tx.objectStore("sections").put(s);
-  const attempt = await tx.objectStore("attempts").get(attemptId);
-  if (attempt) {
-    attempt.furthestSection = Math.max(attempt.furthestSection, furthest);
-    await tx.objectStore("attempts").put(attempt);
-  }
+  const tx = db.transaction("attempts", "readwrite");
+  const attempt = await tx.store.get(attemptId);
+  if (attempt) await tx.store.put({ ...attempt, furthestSection: Math.max(attempt.furthestSection, furthest) });
   await tx.done;
 }
 
