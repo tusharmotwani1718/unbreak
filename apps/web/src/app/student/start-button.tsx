@@ -1,15 +1,18 @@
 "use client";
 
 import { useTransition } from "react";
+import { ChevronRight, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { startAttempt } from "./actions";
 
-export function StartButton({ examId, resume }: { examId: string; resume: boolean }) {
+/** Starts (or resumes) an attempt; the server action redirects to the exam page. */
+export function StartButton({ examId, label, className }: { examId: string; label: string; className?: string }) {
   const [pending, startTransition] = useTransition();
 
   return (
-    <Button
+    <button
+      type="button"
+      className={className}
       disabled={pending}
       onClick={() =>
         startTransition(async () => {
@@ -19,7 +22,8 @@ export function StartButton({ examId, resume }: { examId: string; resume: boolea
         })
       }
     >
-      {pending ? "Opening…" : resume ? "Resume" : "Start exam"}
-    </Button>
+      {pending ? "Opening…" : label}
+      {pending ? <Loader2 className="size-4 animate-spin" /> : <ChevronRight className="size-4" />}
+    </button>
   );
 }

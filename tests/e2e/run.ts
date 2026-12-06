@@ -92,7 +92,7 @@ async function startAttempt(page: Page, exam: { id: string; title: string }) {
   await page.until("the exam card", `document.body.innerText.includes(${JSON.stringify(exam.title)})`);
   for (let i = 0; i < 10 && !(await page.js("location.pathname.startsWith('/exam/')")); i++) {
     await page
-      .js(`(() => { const c = [...document.querySelectorAll('[data-slot=card]')].find((c) => c.innerText.includes(${JSON.stringify(exam.title)})); c?.querySelector('button')?.click(); return true; })()`)
+      .js(`(() => { const c = [...document.querySelectorAll('[data-testid=exam-card]')].find((c) => c.innerText.includes(${JSON.stringify(exam.title)})); c?.querySelector('button')?.click(); return true; })()`)
       .catch(() => {});
     await sleep(2000);
   }
