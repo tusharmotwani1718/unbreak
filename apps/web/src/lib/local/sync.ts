@@ -1,5 +1,6 @@
 import {
   type AttemptStatus,
+  type DeviceStatus,
   type SyncEvent,
   type SyncRequest,
   type SyncResponse,
@@ -18,6 +19,11 @@ import { planSync, SYNC, type SyncPlan } from "./sync-policy";
 // policy (sync-policy.ts) from the network mode, the server's health, the
 // queue and the clock. This class only keeps the facts the policy needs and
 // runs a single timer for the next send.
+//
+// Step 10: every request also carries a small status report for the
+// examiner's dashboard: the mode, what's still waiting here, mode changes not
+// reported yet (kept in localStorage, so ones made offline survive a reload)
+// and when the batch's events were made.
 
 /** A server-clock reading and the performance.now() at which it was true. */
 export type ClockAnchor = { serverMs: number; perfMs: number };
@@ -50,6 +56,10 @@ export type SyncState = {
 // so the countdown doesn't twitch by a few milliseconds on every sync.
 const CLOCK_TOLERANCE_MS = 500;
 const SIGNED_OUT_RETRY_MS = 30_000;
+/** Unreported mode changes kept at most (the oldest are dropped). */
+const MAX_QUEUED_MODES = 50;
+
+type ModeChange = DeviceStatus["modes"][number];
 
 type Outcome = { kind: "ok" } | { kind: "retry"; delayMs: number } | { kind: "halt" };
 
@@ -93,6 +103,7 @@ export class SyncEngine {
 
   // Facts for the policy.
   private network: { mode: Mode | null; serverSlow: boolean } = { mode: null, serverSlow: false };
+  private modeQueue: ModeChange[];
   private lastChangeAt = 0;
   private firstChangeAt = 0;
   private lastSendAt = 0;
@@ -107,6 +118,7 @@ export class SyncEngine {
     initial: { pending: number; confirmedUpTo: number; clock: ClockAnchor; deadlineAt: string; sealed: boolean },
   ) {
     this.deadlineMs = Date.parse(initial.deadlineAt);
+    this.modeQueue = this.loadModes();
     // Sealed with events still pending: the submission is among them.
     this.submitPending = initial.sealed && initial.pending > 0;
     this.state = {
@@ -160,8 +172,9 @@ export class SyncEngine {
   }
 
   /** The network monitor's view changed. */
-  setNetwork(mode: Mode | null, serverSlow: boolean) {
+  setNetwork(mode: Mode | null, serverSlow: boolean, reason = "") {
     const entered = mode !== this.network.mode ? mode : null;
+    if (entered) this.queueMode({ mode: entered, from: this.network.mode, reason, at: new Date(this.serverNow()).toISOString() });
     this.network = { mode, serverSlow };
     // An outage is predicted, or we just came back: don't sit on a failure's retry delay.
     if (entered === "cautious" || entered === "recovery") this.notBefore = 0;
@@ -173,15 +186,48 @@ export class SyncEngine {
     return this.stopped || this.state.wrongDevice || this.state.closedStatus !== null;
   }
 
-  private plan(now: number): SyncPlan {
+  /** The server clock, as estimated from the latest reading. */
+  private serverNow() {
     const { serverMs, perfMs } = this.state.clock;
-    const serverNow = serverMs + (performance.now() - perfMs);
+    return serverMs + (performance.now() - perfMs);
+  }
+
+  // ---- mode changes for the examiner (step 10) -----------------------------
+  private get modesKey() {
+    return `unbreak:modes:${this.attemptId}`;
+  }
+
+  private loadModes(): ModeChange[] {
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.modesKey) ?? "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveModes() {
+    try {
+      localStorage.setItem(this.modesKey, JSON.stringify(this.modeQueue));
+    } catch {
+      // Storage full or blocked: the dashboard just misses a few mode changes.
+    }
+  }
+
+  private queueMode(change: ModeChange) {
+    this.modeQueue = [...this.modeQueue, change].slice(-MAX_QUEUED_MODES);
+    this.saveModes();
+  }
+
+  private plan(now: number): SyncPlan {
+    const serverNow = this.serverNow();
     return planSync({
       mode: this.network.mode,
       serverSlow: this.network.serverSlow,
       pending: this.state.pending,
       needsHello: !this.state.connected,
       submitPending: this.submitPending,
+      statusPending: this.modeQueue.length > 0,
       msLeft: this.deadlineMs - serverNow,
       now,
       lastChangeAt: this.lastChangeAt,
@@ -227,7 +273,7 @@ export class SyncEngine {
       if (plan.sendAt === null || plan.sendAt > now) return;
 
       const batch = await pendingEvents(this.attemptId, plan.batchSize);
-      if (batch.length === 0 && this.state.connected) {
+      if (batch.length === 0 && this.state.connected && !plan.sendEmpty) {
         this.set({ pending: 0 });
         return;
       }
@@ -258,11 +304,31 @@ export class SyncEngine {
   }
 
   // ---- one request -----------------------------------------------------------
+  /** The status report that goes with a request. */
+  private status(batch: LocalEvent[]): DeviceStatus {
+    // Device clock → server clock, for when these events were made.
+    const offset = this.serverNow() - Date.now();
+    const made = batch.length
+      ? {
+          from: new Date(Math.min(...batch.map((e) => e.createdAt)) + offset).toISOString(),
+          to: new Date(Math.max(...batch.map((e) => e.createdAt)) + offset).toISOString(),
+        }
+      : undefined;
+    return {
+      mode: this.network.mode,
+      pending: Math.max(0, this.state.pending - batch.length),
+      modes: this.modeQueue,
+      made,
+    };
+  }
+
   private async send(batch: LocalEvent[], compress: boolean, retryMs: number): Promise<Outcome> {
+    const status = this.status(batch);
     const json = JSON.stringify({
       attemptId: this.attemptId,
       clientId: this.clientId,
       events: batch.map(toWire),
+      status,
     } satisfies SyncRequest);
     const zipped = compress && json.length > SYNC.compressOverBytes ? await gzip(json) : null;
     const key = batch.length
@@ -333,6 +399,10 @@ export class SyncEngine {
     const offsetMs = serverMs - (sentWall + Date.now()) / 2;
 
     await markConfirmed(this.attemptId, res.confirmedUpTo, res.status, offsetMs);
+    // The server has these mode changes now (more may have been queued meanwhile).
+    const reported = new Set(status.modes.map((m) => m.at + m.mode));
+    this.modeQueue = this.modeQueue.filter((m) => !reported.has(m.at + m.mode));
+    this.saveModes();
     this.serverErrors = 0;
     this.notBefore = 0;
     const pending = await countPending(this.attemptId);

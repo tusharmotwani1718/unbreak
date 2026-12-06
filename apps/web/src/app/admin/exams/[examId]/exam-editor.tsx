@@ -1,11 +1,12 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { ArrowDown, ArrowUp, Pencil, Plus, Radio, Trash2, X } from "lucide-react";
 import type { ExamQuestion } from "@unbreak/shared";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,6 +42,11 @@ export function ExamEditor({ exam }: { exam: ExamTree }) {
         <div className="flex items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">{exam.title}</h1>
           <Badge variant={exam.published ? "default" : "outline"}>{exam.published ? "Published" : "Draft"}</Badge>
+          {exam.published && (
+            <Link href={`/admin/exams/${exam.id}/live`} className={buttonVariants({ variant: "outline", size: "sm", className: "ml-auto" })}>
+              <Radio /> Live dashboard
+            </Link>
+          )}
         </div>
         <p className="text-sm text-muted-foreground">
           {plural(exam.sections.length, "section")} · {plural(questionCount, "question")}

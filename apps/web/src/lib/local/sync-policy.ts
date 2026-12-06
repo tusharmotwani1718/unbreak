@@ -14,6 +14,10 @@ import type { Mode } from "@/lib/network/types";
 // whatever the network mode says: more requests would only make it worse.
 // Some things never wait (except offline): a submission, the last minute of
 // the exam, and a full batch.
+//
+// Step 10: a mode change the examiner hasn't heard about counts as work too,
+// and an idle device sends an empty request every 30 s (a heartbeat), so the
+// examiner's "last seen" stays fresh. Both carry the device's status report.
 
 export const SYNC = {
   /** Normal: wait this long after the last change, so quick clicks go as one request... */
@@ -33,6 +37,8 @@ export const SYNC = {
   serverBackoffMs: [2_000, 4_000, 8_000, 30_000],
   /** A request that hangs (a black-holed connection) must not block the queue forever. */
   requestTimeoutMs: 15_000,
+  /** Idle: one empty request this often, carrying the status report. */
+  heartbeatMs: 30_000,
 };
 
 export type SyncInput = {
@@ -44,6 +50,8 @@ export type SyncInput = {
   /** No exchange with the server yet this page: send an (empty) hello. */
   needsHello: boolean;
   submitPending: boolean;
+  /** Mode changes waiting to be reported to the server. */
+  statusPending: boolean;
   /** Until the deadline, by the server clock; null if unknown. */
   msLeft: number | null;
   now: number;
@@ -66,12 +74,22 @@ export type SyncPlan = {
   compress: boolean;
   /** Wait this long after a network failure. */
   retryMs: number;
+  /** Send even with no events: first contact, a status report or a heartbeat. */
+  sendEmpty: boolean;
 };
 
 export function planSync(i: SyncInput): SyncPlan {
   const mode = i.mode ?? "normal";
   if (mode === "offline") {
-    return { label: "offline: queued on device", paused: true, sendAt: null, batchSize: SYNC.batchSmall, compress: false, retryMs: 0 };
+    return {
+      label: "offline: queued on device",
+      paused: true,
+      sendAt: null,
+      batchSize: SYNC.batchSmall,
+      compress: false,
+      retryMs: 0,
+      sendEmpty: false,
+    };
   }
 
   const batching = mode === "constrained" || (i.serverSlow && mode !== "recovery");
@@ -114,14 +132,16 @@ export function planSync(i: SyncInput): SyncPlan {
     label += ` (now: ${urgent})`;
   }
 
-  const hasWork = i.pending > 0 || i.needsHello;
+  const hasWork = i.pending > 0 || i.needsHello || i.statusPending;
+  if (!hasWork) sendAt = i.lastSendAt + SYNC.heartbeatMs; // idle: heartbeat
   return {
     label,
     paused: false,
     // A failure's retry delay / the server's Retry-After still applies.
-    sendAt: hasWork ? Math.max(sendAt, i.notBefore, i.now) : null,
+    sendAt: Math.max(sendAt, i.notBefore, i.now),
     batchSize,
     compress: large,
     retryMs,
+    sendEmpty: i.pending === 0,
   };
 }

@@ -56,3 +56,36 @@ bun run db:push         # apply new migrations to the cloud DB
 bun run db:types        # regenerate packages/shared/src/database.types.ts
 bun run typecheck
 ```
+
+## Demo and proof (step 10)
+
+**Examiner dashboard:** open an exam in the admin area and click **Live dashboard**
+(`/admin/exams/<id>/live`). One row per student: status, the network mode their device
+reports, changes still waiting on the device, section, answers, last contact. Click a
+student for their timeline (sections opened, mode changes, when changes made offline
+actually arrived). It refreshes every 5 s.
+
+**Network lab:** with `NETWORK_LAB=1` (and a `LAB_TOKEN`) in `apps/web/.env.local`, the
+dashboard gets scenario buttons that degrade the Toxiproxy link in front of the app.
+For a demo, open the dashboard on **:3000** (direct) and the student on **:8080**
+(through Toxiproxy), so the dashboard isn't slowed by the toxics it adds. Never enable
+the lab in production.
+
+**Scenarios from the terminal** (the same list):
+
+```bash
+bun run scenario            # list: baseline, tunnel, outage, flaky, narrow, server-slow
+bun run scenario tunnel     # play one (Ctrl+C stops and restores the network)
+bun run scenario reset      # no toxics, link up, server delay 0
+```
+
+**Proof suite:** every scenario on a real headless Chrome through its own Toxiproxy
+lane (:8081 → `next start` on :3001; the dev setup isn't touched) while a scripted
+student keeps answering, then checks that every answer reached the server, the
+submitted answer sheet's hash matches, nothing was duplicated or skipped, the deadline
+never moved, and what each scenario should show. Needs Toxiproxy running and Chrome.
+
+```bash
+bun run build && bun run e2e          # all scenarios (~10 min) → tests/e2e/out/report.md
+bun run e2e outage narrow             # just some
+```

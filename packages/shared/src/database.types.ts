@@ -60,11 +60,15 @@ export type Database = {
           confirmed_up_to: number
           created_at: string
           deadline_at: string
+          device_mode: string | null
+          device_mode_since: string | null
+          device_pending: number | null
           exam_id: string
           final_hash: string | null
           furthest_section: number
           hash_matches: boolean | null
           id: string
+          last_seen_at: string | null
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
           student_id: string
@@ -76,11 +80,15 @@ export type Database = {
           confirmed_up_to?: number
           created_at?: string
           deadline_at: string
+          device_mode?: string | null
+          device_mode_since?: string | null
+          device_pending?: number | null
           exam_id: string
           final_hash?: string | null
           furthest_section?: number
           hash_matches?: boolean | null
           id?: string
+          last_seen_at?: string | null
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
           student_id: string
@@ -91,11 +99,15 @@ export type Database = {
           confirmed_up_to?: number
           created_at?: string
           deadline_at?: string
+          device_mode?: string | null
+          device_mode_since?: string | null
+          device_pending?: number | null
           exam_id?: string
           final_hash?: string | null
           furthest_section?: number
           hash_matches?: boolean | null
           id?: string
+          last_seen_at?: string | null
           started_at?: string
           status?: Database["public"]["Enums"]["attempt_status"]
           student_id?: string
@@ -201,6 +213,45 @@ export type Database = {
             columns: ["question_id"]
             isOneToOne: true
             referencedRelation: "questions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      mode_log: {
+        Row: {
+          attempt_id: string
+          device_at: string
+          id: number
+          mode: string
+          previous: string | null
+          reason: string | null
+          received_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempt_id: string
+          device_at: string
+          id?: never
+          mode: string
+          previous?: string | null
+          reason?: string | null
+          received_at?: string
+        }
+        Update: {
+          attempt_id?: string
+          device_at?: string
+          id?: never
+          mode?: string
+          previous?: string | null
+          reason?: string | null
+          received_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mode_log_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "attempts"
             referencedColumns: ["id"]
           },
         ]
@@ -332,6 +383,51 @@ export type Database = {
           },
         ]
       }
+      sync_log: {
+        Row: {
+          at: string
+          attempt_id: string
+          events: number
+          first_seq: number
+          id: number
+          last_seq: number
+          made_from: string | null
+          made_to: string | null
+          mode: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          at?: string
+          attempt_id: string
+          events: number
+          first_seq: number
+          id?: never
+          last_seq: number
+          made_from?: string | null
+          made_to?: string | null
+          mode?: string | null
+        }
+        Update: {
+          at?: string
+          attempt_id?: string
+          events?: number
+          first_seq?: number
+          id?: never
+          last_seq?: number
+          made_from?: string | null
+          made_to?: string | null
+          mode?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sync_log_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "attempts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
@@ -363,11 +459,15 @@ export type Database = {
           confirmed_up_to: number
           created_at: string
           deadline_at: string
+          device_mode: string | null
+          device_mode_since: string | null
+          device_pending: number | null
           exam_id: string
           final_hash: string | null
           furthest_section: number
           hash_matches: boolean | null
           id: string
+          last_seen_at: string | null
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
           student_id: string
@@ -405,11 +505,15 @@ export type Database = {
           confirmed_up_to: number
           created_at: string
           deadline_at: string
+          device_mode: string | null
+          device_mode_since: string | null
+          device_pending: number | null
           exam_id: string
           final_hash: string | null
           furthest_section: number
           hash_matches: boolean | null
           id: string
+          last_seen_at: string | null
           started_at: string
           status: Database["public"]["Enums"]["attempt_status"]
           student_id: string
@@ -427,6 +531,7 @@ export type Database = {
           p_attempt_id: string
           p_client_id: string
           p_events: Json
+          p_status?: Json
           p_student_id: string
         }
         Returns: Json

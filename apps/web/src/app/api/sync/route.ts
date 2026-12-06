@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MAX_SYNC_BATCH, type AttemptStatus, type SyncErrorCode, type SyncResponse } from "@unbreak/shared";
 import { getCurrentUser } from "@/lib/auth";
 import { dbErrorCode } from "@/lib/db-errors";
+import { serverDelayMs } from "@/lib/lab/server-delay";
 import { createAdminClient } from "@/lib/supabase/server";
 
 // Answer sync. The device POSTs its pending events in order; the database
@@ -32,20 +33,31 @@ const event = z.discriminatedUnion("type", [
   }),
 ]);
 
+const deviceMode = z.enum(["normal", "cautious", "constrained", "offline", "recovery"]);
+
+/** The device's status report (step 10): informative only, so a bad one is dropped, not refused. */
+const status = z
+  .object({
+    mode: deviceMode.nullable(),
+    pending: z.int().min(0).max(100_000),
+    modes: z
+      .array(z.object({ mode: deviceMode, from: deviceMode.nullable(), reason: z.string().max(200), at: z.iso.datetime() }))
+      .max(50),
+    made: z.object({ from: z.iso.datetime(), to: z.iso.datetime() }).optional(),
+  })
+  .optional()
+  .catch(undefined);
+
 const body = z.object({
   attemptId: z.uuid(),
   clientId: z.uuid(),
   events: z.array(event).max(MAX_SYNC_BATCH),
+  status,
 });
 
 /** Decompressed body limit (200 events are ~30 KB): a gzip bomb stops here. */
 const MAX_BODY_BYTES = 256 * 1024;
 
-/**
- * Local testing only: pretend the server is slow (fast network, slow server),
- * which Toxiproxy can't do because it slows the pings too. Unset = no delay.
- */
-const DEBUG_DELAY_MS = Number(process.env.SYNC_DEBUG_DELAY_MS) || 0;
 
 /** The JSON body, gunzipped first when the client compressed it (constrained/recovery batches). */
 async function readBody(request: Request): Promise<unknown> {
@@ -108,17 +120,20 @@ export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user || user.role !== "student") return fail("UNAUTHORIZED", "Sign in again to keep syncing.");
 
-  if (DEBUG_DELAY_MS > 0) await new Promise((resolve) => setTimeout(resolve, DEBUG_DELAY_MS));
+  // Testing only: pretend the server is slow (see lib/lab/server-delay.ts).
+  const delay = serverDelayMs();
+  if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 
   const parsed = body.safeParse(await readBody(request));
   if (!parsed.success) return fail("BAD_REQUEST", "Malformed sync request.");
-  const { attemptId, clientId, events } = parsed.data;
+  const { attemptId, clientId, events, status: deviceStatus } = parsed.data;
 
   const { data, error } = await createAdminClient().rpc("sync_events", {
     p_attempt_id: attemptId,
     p_student_id: user.id,
     p_client_id: clientId,
     p_events: events,
+    p_status: deviceStatus ?? null,
   });
 
   if (error) {

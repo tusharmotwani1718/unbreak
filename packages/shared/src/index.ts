@@ -12,4 +12,4 @@ export type QuestionOption = { id: string; text: string };
 export type { ExamQuestion, ExamSection, AttemptView, QuestionImage, MediaVariant, SectionMedia } from "./exam";
 export { LOBBY_LEAD_SECONDS } from "./exam";
 export { MAX_SYNC_BATCH } from "./sync";
-export type { SyncEvent, SyncRequest, SyncResponse, SyncErrorCode } from "./sync";
+export type { SyncEvent, SyncRequest, SyncResponse, SyncErrorCode, DeviceMode, DeviceStatus } from "./sync";

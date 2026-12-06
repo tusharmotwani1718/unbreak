@@ -13,11 +13,29 @@ export type SyncEvent =
   | { seq: number; type: "open_section"; position: number; openedAt: string }
   | { seq: number; type: "submit"; hash: string };
 
-/** POST /api/sync body. An empty `events` list is a handshake. */
+export type DeviceMode = "normal" | "cautious" | "constrained" | "offline" | "recovery";
+
+/**
+ * The device's status report, sent with every sync (step 10, examiner
+ * dashboard). Times are the device's estimate of the server clock.
+ * Informative only: the server decides nothing from it.
+ */
+export type DeviceStatus = {
+  mode: DeviceMode | null;
+  /** Changes still waiting on the device after this request. */
+  pending: number;
+  /** Mode changes not reported yet (queued while offline). */
+  modes: { mode: DeviceMode; from: DeviceMode | null; reason: string; at: string }[];
+  /** When the events in this request were made. */
+  made?: { from: string; to: string };
+};
+
+/** POST /api/sync body. An empty `events` list is a handshake (or a heartbeat). */
 export type SyncRequest = {
   attemptId: string;
   clientId: string;
   events: SyncEvent[];
+  status?: DeviceStatus;
 };
 
 export type SyncErrorCode =

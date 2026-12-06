@@ -168,8 +168,13 @@ export function useLocalAttempt(view: AttemptView, network: NetworkSnapshot | nu
   // The outbox follows the network mode and the server's health.
   const mode = network?.mode ?? null;
   const serverSlow = network?.server?.slow ?? false;
+  const modeReason = network?.modeHistory.at(-1)?.reason ?? "";
+  const modeReasonRef = useRef(modeReason);
   useEffect(() => {
-    engine?.setNetwork(mode, serverSlow);
+    modeReasonRef.current = modeReason;
+  });
+  useEffect(() => {
+    engine?.setNetwork(mode, serverSlow, modeReasonRef.current);
   }, [engine, mode, serverSlow]);
 
   // So does the box download.

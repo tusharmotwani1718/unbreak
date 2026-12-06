@@ -24,7 +24,7 @@ export function newMediaKey(): string {
   return toBase64(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-async function importKey(keyBase64: string, use: KeyUsage) {
+async function importKey(keyBase64: string, use: "encrypt" | "decrypt") {
   return crypto.subtle.importKey("raw", fromBase64(keyBase64), "AES-GCM", false, [use]);
 }
 

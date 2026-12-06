@@ -15,7 +15,9 @@
     "docker:down": "docker compose down",
     "db:push": "supabase db push",
     "db:types": "supabase gen types typescript --linked --schema public > packages/shared/src/database.types.ts",
-    "db:seed": "bun --env-file=apps/web/.env.local run scripts/seed.ts"
+    "db:seed": "bun --env-file=apps/web/.env.local run scripts/seed.ts",
+    "scenario": "bun --env-file=apps/web/.env.local run scripts/scenario.ts",
+    "e2e": "bun --env-file=apps/web/.env.local run tests/e2e/run.ts"
   },
   "devDependencies": {
     "@supabase/supabase-js": "^2",

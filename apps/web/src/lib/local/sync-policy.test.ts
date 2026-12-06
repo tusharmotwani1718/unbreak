@@ -8,6 +8,7 @@ const base: SyncInput = {
   pending: 1,
   needsHello: false,
   submitPending: false,
+  statusPending: false,
   msLeft: 30 * 60_000,
   now: NOW,
   lastChangeAt: NOW,
@@ -86,7 +87,33 @@ describe("never held back (except offline)", () => {
     expect(plan({ pending: 0, needsHello: true }).sendAt).toBe(NOW);
   });
 
-  test("nothing pending and already connected: nothing to do", () => {
-    expect(plan({ pending: 0 }).sendAt).toBeNull();
+  test("nothing pending and already connected: only the heartbeat (step 10)", () => {
+    expect(plan({ pending: 0 }).sendAt).toBe(NOW - 3_000 + SYNC.heartbeatMs);
+  });
+});
+
+describe("status report and heartbeat (step 10)", () => {
+  test("idle: an empty request 30 s after the last one", () => {
+    const p = plan({ pending: 0, lastChangeAt: 0, firstChangeAt: 0, lastSendAt: NOW - 10_000 });
+    expect(p.sendAt).toBe(NOW + 20_000);
+    expect(p.sendEmpty).toBe(true);
+  });
+
+  test("an unreported mode change goes out right away (normal / cautious)", () => {
+    expect(plan({ pending: 0, lastChangeAt: 0, firstChangeAt: 0, statusPending: true }).sendAt).toBe(NOW);
+    expect(plan({ mode: "cautious", pending: 0, lastChangeAt: 0, firstChangeAt: 0, statusPending: true }).sendAt).toBe(NOW);
+  });
+
+  test("constrained: a status report waits for the next batch slot", () => {
+    const p = plan({ mode: "constrained", pending: 0, statusPending: true, lastSendAt: NOW - 5_000 });
+    expect(p.sendAt).toBe(NOW + 10_000);
+  });
+
+  test("offline: no heartbeat", () => {
+    expect(plan({ mode: "offline", pending: 0 }).sendAt).toBeNull();
+  });
+
+  test("with events pending, it's an ordinary batch", () => {
+    expect(plan({}).sendEmpty).toBe(false);
   });
 });
